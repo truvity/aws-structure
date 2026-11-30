@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.41.0
+
+- **`boundary`: the project workload boundary (`Names.ProjectWorkload`) allows `dynamodb:Scan` on the project's own tables.** It joins `AllowDynamoDBOwnProjectTables` under the same condition (`aws:ResourceTag/project` equals the principal's `project` tag), on table ARNs only, for atoom's `store/dynamodb`, which lists a table by scanning it. Additive; the workload document changes in both forms, so attach the new version.
+
 ## v0.40.0
 
 - **`boundary`: the project workload boundary (`Names.ProjectWorkload`) covers key agreement and the project's own DynamoDB tables.** `AllowKMSUseOwnProjectKeys` adds `kms:DeriveSharedSecret`, so a pod can use its project's `KEY_AGREEMENT` keys. A new `AllowDynamoDBOwnProjectTables` allows `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `DeleteItem`, `TransactWriteItems` and `DescribeTable` on table ARNs, under the same condition as the keys (`aws:ResourceTag/project` equals the principal's `project` tag): tag a table `project=<name>` for the project's pods to reach it. No table creation, deletion, settings, index or stream access. Additive; the workload document changes in both forms, so attach the new version.
