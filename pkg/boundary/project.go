@@ -296,11 +296,12 @@ func (s *Spec) projectWorkload() (string, error) {
 			// DynamoDB evaluates aws:ResourceTag on a table for its item actions
 			// (attribute-based access control), so the same project tag as the
 			// keys scopes them. Tables only: no index or stream ARN. Scan is
-			// for atoom's store/dynamodb, which lists a table by scanning it.
+			// for atoom's store/dynamodb, which lists a table by scanning it,
+			// and UpdateItem for its conditional updates (atoom 0.13.0).
 			Sid: "AllowDynamoDBOwnProjectTables", Effect: allow,
 			Action: []string{
 				"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PutItem",
-				"dynamodb:Scan", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems", "dynamodb:DescribeTable",
+				"dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems", "dynamodb:DescribeTable",
 			},
 			Resource:  []string{fmt.Sprintf("arn:%s:dynamodb:*:*:table/*", s.Partition)},
 			Condition: []policy.Condition{ownProject()},

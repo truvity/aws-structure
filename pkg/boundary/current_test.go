@@ -528,7 +528,7 @@ func TestWorkloadBoundaryHasNoIAMAndKeysOnTheRoleTags(t *testing.T) {
 
 		want := []string{
 			"dynamodb:BatchGetItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable", "dynamodb:GetItem",
-			"dynamodb:PutItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:TransactWriteItems",
+			"dynamodb:PutItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:TransactWriteItems", "dynamodb:UpdateItem",
 		}
 		if got := slices.Sorted(slices.Values(asList(d.Action))); !slices.Equal(got, want) {
 			t.Errorf("%s: table actions %v, want exactly %v", form, got, want)

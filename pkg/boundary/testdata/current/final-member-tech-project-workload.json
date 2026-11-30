@@ -52,6 +52,7 @@
         "dynamodb:Query",
         "dynamodb:PutItem",
         "dynamodb:Scan",
+        "dynamodb:UpdateItem",
         "dynamodb:DeleteItem",
         "dynamodb:TransactWriteItems",
         "dynamodb:DescribeTable"
