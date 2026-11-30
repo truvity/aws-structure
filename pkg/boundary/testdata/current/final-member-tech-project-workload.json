@@ -26,6 +26,24 @@
       }
     },
     {
+      "Sid": "AllowKMSSharedAuditRecipient",
+      "Effect": "Allow",
+      "Action": [
+        "kms:DeriveSharedSecret",
+        "kms:GetPublicKey",
+        "kms:DescribeKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:PrincipalTag/component": "audit-seal",
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "aws:ResourceTag/cluster": "${aws:PrincipalTag/cluster}",
+          "aws:ResourceTag/shared-recipient": "audit"
+        }
+      }
+    },
+    {
       "Sid": "AllowDynamoDBOwnProjectTables",
       "Effect": "Allow",
       "Action": [

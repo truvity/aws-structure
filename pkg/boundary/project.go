@@ -30,6 +30,15 @@ import (
 const (
 	tagProject = "${aws:PrincipalTag/project}"
 	tagCluster = "${aws:PrincipalTag/cluster}"
+
+	// tagNameComponent is the principal tag naming a role's component;
+	// componentAuditSeal is the audit seal's.
+	tagNameComponent   = "component"
+	componentAuditSeal = "audit-seal"
+	// tagNameSharedRecipient marks a key every project's component of that
+	// kind may use as a recipient; sharedRecipientAudit is the audit one.
+	tagNameSharedRecipient = "shared-recipient"
+	sharedRecipientAudit   = "audit"
 )
 
 // projectRoles returns the role ARN patterns a builder may name.
@@ -252,6 +261,26 @@ func (s *Spec) projectWorkload() (string, error) {
 				"kms:GetPublicKey", "kms:DeriveSharedSecret",
 			},
 			Resource: star(), Condition: []policy.Condition{ownProject()},
+		},
+		{
+			// One shared P-384 audit wrapping recipient per environment
+			// (alias/shared/<env>/audit-wrapping; owner D-c, arch round CM)
+			// serves the audit-seal roles of every project, so it cannot carry
+			// the caller's project tag. A seal role (component=audit-seal) may
+			// only agree a key and read its public half on a key marked as the
+			// shared audit recipient, in its own account and cluster: no
+			// Decrypt, Sign or any other use. Isolation between projects stays
+			// per project: each keeps its own wraps table (project-tagged, see
+			// below) and binds a wrap to its own data.
+			Sid: "AllowKMSSharedAuditRecipient", Effect: allow,
+			Action:   []string{"kms:DeriveSharedSecret", "kms:GetPublicKey", "kms:DescribeKey"},
+			Resource: star(),
+			Condition: []policy.Condition{
+				cond(condStringEquals, "aws:PrincipalTag/"+tagNameComponent, componentAuditSeal),
+				cond(condStringEquals, "aws:ResourceTag/"+tagNameSharedRecipient, sharedRecipientAudit),
+				cond(condStringEquals, "aws:ResourceTag/cluster", tagCluster),
+				cond(condStringEquals, "aws:ResourceAccount", "${aws:PrincipalAccount}"),
+			},
 		},
 		{
 			// DynamoDB evaluates aws:ResourceTag on a table for its item actions

@@ -546,6 +546,37 @@ func TestWorkloadBoundaryHasNoIAMAndKeysOnTheRoleTags(t *testing.T) {
 	}
 }
 
+// The shared audit recipient (owner D-c) admits a seal role to agree a key and
+// read its public half, on a key marked as the shared audit recipient in its
+// own account and cluster, and nothing else.
+func TestWorkloadSharedAuditRecipientIsKeyAgreementOnly(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		st := statements(t, docs(t, s)["bound@tech-project-workload"])
+		r := st["AllowKMSSharedAuditRecipient"]
+
+		want := []string{"kms:DeriveSharedSecret", "kms:DescribeKey", "kms:GetPublicKey"}
+		if got := slices.Sorted(slices.Values(asList(r.Action))); !slices.Equal(got, want) {
+			t.Errorf("%s: shared recipient actions %v, want exactly %v", form, got, want)
+		}
+
+		eq := r.Condition["StringEquals"]
+		for k, v := range map[string]string{
+			"aws:PrincipalTag/component":       "audit-seal",
+			"aws:ResourceTag/shared-recipient": "audit",
+			"aws:ResourceTag/cluster":          "${aws:PrincipalTag/cluster}",
+			"aws:ResourceAccount":              "${aws:PrincipalAccount}",
+		} {
+			if eq[k] != v {
+				t.Errorf("%s: condition %s = %q, want %q", form, k, eq[k], v)
+			}
+		}
+
+		if len(r.Condition) != 1 || len(eq) != 4 {
+			t.Errorf("%s: shared recipient conditions %v, want exactly the four StringEquals", form, r.Condition)
+		}
+	}
+}
+
 func TestTransitionDiffersOnlyByLegacyNames(t *testing.T) {
 	final, tr := docs(t, currentSpec()), docs(t, transitionSpec())
 
