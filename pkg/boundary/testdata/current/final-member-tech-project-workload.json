@@ -33,6 +33,7 @@
         "dynamodb:BatchGetItem",
         "dynamodb:Query",
         "dynamodb:PutItem",
+        "dynamodb:Scan",
         "dynamodb:DeleteItem",
         "dynamodb:TransactWriteItems",
         "dynamodb:DescribeTable"
