@@ -207,6 +207,16 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			},
 		},
 		{
+			// component=audit-seal is reserved (owner, arch round CM): it opens
+			// the environment's shared audit recipient key
+			// (AllowKMSSharedAuditRecipient in the workload boundary), so only
+			// kernel's audit builder, outside this boundary, mints it. A
+			// project's builder may neither create a role with it nor add it.
+			Sid: "DenyAuditSeal", Effect: deny, Action: []string{"iam:TagRole", actionCreateRole},
+			Resource:  star(),
+			Condition: []policy.Condition{cond(condStringEquals, "aws:RequestTag/"+tagNameComponent, componentAuditSeal)},
+		},
+		{
 			Sid: "DenyUntagProjectOrCluster", Effect: deny, Action: []string{"iam:UntagRole"}, Resource: star(),
 			Condition: []policy.Condition{cond("ForAnyValue:StringEquals", "aws:TagKeys", "project", "cluster")},
 		},
