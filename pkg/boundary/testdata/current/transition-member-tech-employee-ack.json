@@ -251,6 +251,20 @@
       }
     },
     {
+      "Sid": "DenyAuditSeal",
+      "Effect": "Deny",
+      "Action": [
+        "iam:TagRole",
+        "iam:CreateRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/component": "audit-seal"
+        }
+      }
+    },
+    {
       "Sid": "DenyUntagProjectOrCluster",
       "Effect": "Deny",
       "Action": "iam:UntagRole",

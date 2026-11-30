@@ -577,6 +577,29 @@ func TestWorkloadSharedAuditRecipientIsKeyAgreementOnly(t *testing.T) {
 	}
 }
 
+// component=audit-seal is reserved: no project or employee builder may create
+// a role carrying it or add it to one.
+func TestBuildersCannotMintTheAuditSealComponent(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
+			d := statements(t, docs(t, s)[name])["DenyAuditSeal"]
+
+			if d.Effect != "Deny" {
+				t.Errorf("%s %s: no DenyAuditSeal", form, name)
+				continue
+			}
+
+			if got := slices.Sorted(slices.Values(asList(d.Action))); !slices.Equal(got, []string{"iam:CreateRole", "iam:TagRole"}) {
+				t.Errorf("%s %s: reserved tag deny covers %v, want CreateRole and TagRole", form, name, got)
+			}
+
+			if d.Condition["StringEquals"]["aws:RequestTag/component"] != "audit-seal" {
+				t.Errorf("%s %s: reserved tag deny condition %v", form, name, d.Condition)
+			}
+		}
+	}
+}
+
 func TestTransitionDiffersOnlyByLegacyNames(t *testing.T) {
 	final, tr := docs(t, currentSpec()), docs(t, transitionSpec())
 
