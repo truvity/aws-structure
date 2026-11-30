@@ -3,6 +3,11 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.42.0
+
+- **`boundary`: the project workload boundary (`Names.ProjectWorkload`) admits the audit seal to a shared audit recipient key.** A new `AllowKMSSharedAuditRecipient` allows `kms:DeriveSharedSecret`, `kms:GetPublicKey` and `kms:DescribeKey`, and nothing else, for a principal tagged `component=audit-seal` on a key tagged `shared-recipient=audit`, in the caller's own account (`aws:ResourceAccount`) and cluster (`cluster` tag). This is for one P-384 audit wrapping recipient per environment that every project's seal uses. Tag the key `shared-recipient=audit` and `cluster=<cluster>`, and the seal roles `component=audit-seal`. Additive; the workload document changes in both forms, so attach the new version.
+- **`boundary`: the project and employee builders (`Names.ProjectACK`, `Names.EmployeeACK`) may not mint `component=audit-seal`.** A new `DenyAuditSeal` refuses `iam:CreateRole` and `iam:TagRole` with `aws:RequestTag/component = audit-seal`, so only a role-maker outside the builder boundary (the platform's own IaC) can create a seal role. The transition form of the project builder is now 6143 of IAM's 6144 characters: the next statement there must free space first. Both builder documents change in both forms, so attach the new versions.
+
 ## v0.41.0
 
 - **`boundary`: the project workload boundary (`Names.ProjectWorkload`) allows `dynamodb:Scan` on the project's own tables.** It joins `AllowDynamoDBOwnProjectTables` under the same condition (`aws:ResourceTag/project` equals the principal's `project` tag), on table ARNs only, for atoom's `store/dynamodb`, which lists a table by scanning it. Additive; the workload document changes in both forms, so attach the new version.
