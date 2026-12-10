@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.43.0
+
+- **`boundary`: the project workload boundary (`Names.ProjectWorkload`) allows `dynamodb:UpdateItem` on the project's own tables.** It joins `AllowDynamoDBOwnProjectTables` under the same condition (`aws:ResourceTag/project` equals the principal's `project` tag), on table ARNs only, for atoom 0.13's `store/dynamodb`, which makes conditional updates. Additive; the workload document changes in both forms, so attach the new version.
+
 ## v0.42.0
 
 - **`boundary`: the project workload boundary (`Names.ProjectWorkload`) admits the audit seal to a shared audit recipient key.** A new `AllowKMSSharedAuditRecipient` allows `kms:DeriveSharedSecret`, `kms:GetPublicKey` and `kms:DescribeKey`, and nothing else, for a principal tagged `component=audit-seal` on a key tagged `shared-recipient=audit`, in the caller's own account (`aws:ResourceAccount`) and cluster (`cluster` tag). This is for one P-384 audit wrapping recipient per environment that every project's seal uses. Tag the key `shared-recipient=audit` and `cluster=<cluster>`, and the seal roles `component=audit-seal`. Additive; the workload document changes in both forms, so attach the new version.
