@@ -506,6 +506,113 @@ func TestBuildersCannotRetireKeysEditKeyPoliciesOrReachData(t *testing.T) {
 	}
 }
 
+// A builder administers its project's DynamoDB tables (settings and tags, for
+// the ACK controller), named "<cluster>-<project>-*", and nothing of their
+// content or lifetime.
+func TestBuildersAdministerOnlyOwnTables(t *testing.T) {
+	const table = "arn:part:dynamodb:*:*:table/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}-*"
+
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
+			st := statements(t, docs(t, s)[name])
+
+			create := st["AllowCreateOwnTable"]
+			if got := slices.Sorted(slices.Values(asList(create.Action))); !slices.Equal(got, []string{"dynamodb:CreateTable", "dynamodb:TagResource"}) {
+				t.Errorf("%s %s: create actions %v", form, name, got)
+			}
+
+			if create.Condition["StringEquals"]["aws:RequestTag/project"] != "${aws:PrincipalTag/project}" || len(create.Condition) != 1 {
+				t.Errorf("%s %s: a table is created without the builder's project request tag: %v", form, name, create.Condition)
+			}
+
+			manage := st["AllowManageOwnTable"]
+			if manage.Condition["StringEquals"]["aws:ResourceTag/project"] != "${aws:PrincipalTag/project}" || len(manage.Condition) != 1 {
+				t.Errorf("%s %s: a table is managed without the builder's project tag: %v", form, name, manage.Condition)
+			}
+
+			for _, d := range []fullStatement{create, manage} {
+				if r := asList(d.Resource); !slices.Equal(r, []string{table}) {
+					t.Errorf("%s %s: %s reaches %v, want %s", form, name, d.Sid, r, table)
+				}
+			}
+
+			// What the controller needs to create and reconcile a table with
+			// point-in-time recovery and tags, and no more.
+			for _, want := range []string{
+				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:UpdateTable",
+				"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive", "dynamodb:TagResource", "dynamodb:UntagResource",
+			} {
+				if !slices.Contains(asList(manage.Action), want) {
+					t.Errorf("%s %s: no %s", form, name, want)
+				}
+			}
+
+			for _, a := range actionsOfEffect(t, docs(t, s)[name], "Allow") {
+				if !strings.HasPrefix(a, "dynamodb:") {
+					continue
+				}
+
+				switch a {
+				case "dynamodb:CreateTable", "dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:Describe*",
+					"dynamodb:ListTagsOfResource", "dynamodb:UpdateTable", "dynamodb:UpdateContinuousBackups",
+					"dynamodb:UpdateTimeToLive":
+				default:
+					t.Errorf("%s %s: allows %s", form, name, a)
+				}
+			}
+		}
+	}
+}
+
+// The builder's role statement is one statement for the actions that were
+// three: attaching stays on the project's own policies and the boundary on the
+// delegated one, however the conditions are spelled.
+func TestBuildersKeepPolicyAndBoundaryGuardsOnTheirRoles(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
+			m := statements(t, docs(t, s)[name])["AllowManageOwnRole"]
+
+			if m.Condition["StringEquals"]["aws:ResourceTag/project"] != "${aws:PrincipalTag/project}" {
+				t.Errorf("%s %s: roles are managed without the project tag", form, name)
+			}
+
+			for _, a := range []string{"iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary"} {
+				if !slices.Contains(asList(m.Action), a) {
+					t.Errorf("%s %s: no %s", form, name, a)
+				}
+			}
+
+			wantBoundary := []string{"arn:part:iam::*:policy/bound@tech-project-workload"}
+			if got := asList(m.Condition["ArnLikeIfExists"]["iam:PermissionsBoundary"]); !slices.Equal(got, wantBoundary) {
+				t.Errorf("%s %s: boundary guard %v", form, name, got)
+			}
+
+			wantPolicies := 1
+			if form == "transition" && name == "bound@tech-project-ack" { // the employee builder has no legacy form
+				wantPolicies = 2
+			}
+
+			if got := asList(m.Condition["ArnLikeIfExists"]["iam:PolicyARN"]); len(got) != wantPolicies ||
+				!strings.HasPrefix(got[0], "arn:part:iam::*:policy/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}") {
+				t.Errorf("%s %s: policy guard %v", form, name, got)
+			}
+
+			// No Allow of these actions anywhere else without its guard.
+			for sid, st := range statements(t, docs(t, s)[name]) {
+				if st.Effect != "Allow" || sid == "AllowManageOwnRole" {
+					continue
+				}
+
+				for _, a := range asList(st.Action) {
+					if a == "iam:AttachRolePolicy" || a == "iam:DetachRolePolicy" || a == "iam:PutRolePermissionsBoundary" {
+						t.Errorf("%s %s: %s allows %s outside AllowManageOwnRole", form, name, sid, a)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestWorkloadBoundaryHasNoIAMAndKeysOnTheRoleTags(t *testing.T) {
 	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
 		doc := docs(t, s)["bound@tech-project-workload"]
