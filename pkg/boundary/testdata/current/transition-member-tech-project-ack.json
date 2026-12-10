@@ -2,11 +2,14 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "AllowIAMRead",
+      "Sid": "AllowRead",
       "Effect": "Allow",
       "Action": [
         "iam:Get*",
-        "iam:List*"
+        "iam:List*",
+        "s3:ListAllMyBuckets",
+        "kms:ListAliases",
+        "kms:ListKeys"
       ],
       "Resource": "*"
     },
@@ -29,23 +32,6 @@
       }
     },
     {
-      "Sid": "AllowSetWorkloadBoundary",
-      "Effect": "Allow",
-      "Action": "iam:PutRolePermissionsBoundary",
-      "Resource": [
-        "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}.*",
-        "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-*${aws:PrincipalTag/project}-*"
-      ],
-      "Condition": {
-        "ArnLike": {
-          "iam:PermissionsBoundary": "arn:part:iam::*:policy/bound@tech-project-workload"
-        },
-        "StringEquals": {
-          "aws:ResourceTag/project": "${aws:PrincipalTag/project}"
-        }
-      }
-    },
-    {
       "Sid": "AllowManageOwnRole",
       "Effect": "Allow",
       "Action": [
@@ -56,31 +42,18 @@
         "iam:TagRole",
         "iam:UntagRole",
         "iam:PutRolePolicy",
-        "iam:DeleteRolePolicy"
-      ],
-      "Resource": [
-        "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}.*",
-        "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-*${aws:PrincipalTag/project}-*"
-      ],
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/project": "${aws:PrincipalTag/project}"
-        }
-      }
-    },
-    {
-      "Sid": "AllowAttachOwnPolicy",
-      "Effect": "Allow",
-      "Action": [
+        "iam:DeleteRolePolicy",
         "iam:AttachRolePolicy",
-        "iam:DetachRolePolicy"
+        "iam:DetachRolePolicy",
+        "iam:PutRolePermissionsBoundary"
       ],
       "Resource": [
         "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}.*",
         "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-*${aws:PrincipalTag/project}-*"
       ],
       "Condition": {
-        "ArnLike": {
+        "ArnLikeIfExists": {
+          "iam:PermissionsBoundary": "arn:part:iam::*:policy/bound@tech-project-workload",
           "iam:PolicyARN": [
             "arn:part:iam::*:policy/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}.*",
             "arn:part:iam::*:policy/${aws:PrincipalTag/cluster}-*${aws:PrincipalTag/project}-*"
@@ -156,12 +129,6 @@
       ]
     },
     {
-      "Sid": "AllowBucketList",
-      "Effect": "Allow",
-      "Action": "s3:ListAllMyBuckets",
-      "Resource": "*"
-    },
-    {
       "Sid": "AllowCreateKey",
       "Effect": "Allow",
       "Action": [
@@ -215,13 +182,37 @@
       "Resource": "arn:part:kms:*:*:alias/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}-*"
     },
     {
-      "Sid": "AllowKeyList",
+      "Sid": "AllowCreateOwnTable",
       "Effect": "Allow",
       "Action": [
-        "kms:ListAliases",
-        "kms:ListKeys"
+        "dynamodb:CreateTable",
+        "dynamodb:TagResource"
       ],
-      "Resource": "*"
+      "Resource": "arn:part:dynamodb:*:*:table/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/project": "${aws:PrincipalTag/project}"
+        }
+      }
+    },
+    {
+      "Sid": "AllowManageOwnTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Describe*",
+        "dynamodb:ListTagsOfResource",
+        "dynamodb:UpdateTable",
+        "dynamodb:UpdateContinuousBackups",
+        "dynamodb:UpdateTimeToLive",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource"
+      ],
+      "Resource": "arn:part:dynamodb:*:*:table/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/project": "${aws:PrincipalTag/project}"
+        }
+      }
     },
     {
       "Sid": "DenyRetagProjectOrCluster",

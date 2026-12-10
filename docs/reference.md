@@ -850,11 +850,14 @@ and an IAM controller or deployer with no delegate.
 - administers buckets `<ProjectBucketPrefix><cluster>-<project>-*` at bucket level (no object access) and KMS
   aliases `alias/<cluster>-<project>-*`; creates keys only with `aws:RequestTag/project` equal to its own, and
   manages keys that carry its tag;
+- creates DynamoDB tables named `<cluster>-<project>-*` only with `aws:RequestTag/project` equal to its own, and
+  administers those that carry its tag: describe, tags, `UpdateTable`, continuous backups (point-in-time recovery)
+  and time to live. No item action and no `DeleteTable` (the controller retains a table);
 - is **denied** setting `project` or `cluster` to any other value on `iam:CreateRole` and `iam:TagRole`, and
   `iam:UntagRole` of either key, because the workload boundary scopes keys, buckets and repositories by the
   role's `project` tag: a role re-tagged for another project would reach its data;
 - is **denied** `kms:ScheduleKeyDeletion` and `kms:DisableKey`; key policies, grants, object-level S3, SSM,
-  DynamoDB, SQS, users, instance profiles and OIDC providers are not allowed at all.
+  DynamoDB items, SQS, users, instance profiles and OIDC providers are not allowed at all.
 
 A project name must not be a hyphen-prefix of another (`x` and `x-y` share `<prefix><cluster>-x-`): KMS aliases and
 buckets cannot hold the `.` that separates roles and policies. `EmployeeACK` is the same document under its own
@@ -868,9 +871,11 @@ names with `false` is a new version of the same policies: nothing is re-attached
 is the hierarchy (list the old boundaries as delegates until nothing uses them).
 
 **Size.** IAM limits a managed policy to 6,144 characters. A test renders every document in every form and
-refuses one over the limit. The largest is the transition builder, about 5.8 thousand characters with short
-names; longer boundary names, a longer bucket prefix or more `ACK` entries use the rest. DynamoDB and SQS are not in
-the builder for that reason and because no project uses them yet; add a reviewed statement with the first user.
+refuses one over the limit. The largest is the transition builder, about 6.1 thousand characters with short
+names; longer boundary names, a longer bucket prefix or more `ACK` entries use the rest. SQS is not in the
+builder for that reason and because no project uses it yet; add a reviewed statement with the first user, and make
+room first (the builder's reads, and its role actions with the attach and boundary guards, are one statement each
+for that reason).
 Each document has a golden file in `pkg/boundary/testdata/current`; `go test ./pkg/boundary -update` rewrites them.
 
 ### The runners boundary (`Grun`, deprecated)

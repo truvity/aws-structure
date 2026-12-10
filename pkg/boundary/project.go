@@ -76,6 +76,13 @@ func (s *Spec) projectBuckets(legacy, objects bool) []string {
 	return []string{fmt.Sprintf("arn:%s:s3:::%s%s-%s-*%s", s.Partition, s.ProjectBucketPrefix, tagCluster, tagProject, suffix)}
 }
 
+// projectTables returns the DynamoDB table ARN pattern a builder may name:
+// "<cluster>-<project>-*", in the final form only (no project has had a table
+// under a legacy name), so the transition form adds nothing here.
+func (s *Spec) projectTables() []string {
+	return []string{fmt.Sprintf("arn:%s:dynamodb:*:*:table/%s-%s-*", s.Partition, tagCluster, tagProject)}
+}
+
 func ownProject() policy.Condition {
 	return cond(condStringEquals, "aws:ResourceTag/project", tagProject)
 }
@@ -95,11 +102,14 @@ func (s *Spec) employeeACK() (string, error) {
 }
 
 // builder is the document of a builder role. See the package comment above for
-// what it allows; what it does not: object-level S3, SSM, DynamoDB, SQS, users,
-// instance profiles, OIDC providers, key policies and grants, and retiring a
-// key. DynamoDB and SQS are left out because no project uses them yet (add a
-// reviewed statement with the first user), and the policy size limit is 6,144
-// characters.
+// what it allows; what it does not: object-level S3, SSM, DynamoDB items and
+// the deletion of a table, SQS, users, instance profiles, OIDC providers, key
+// policies and grants, and retiring a key. DynamoDB table administration is in
+// (the first user is haven's ACK Tables); SQS is left out because no project
+// uses it yet (add a reviewed statement with the first user). The policy size
+// limit is 6,144 characters, and the transition form is within a few dozen of
+// it: a new statement needs room made first (see AllowManageOwnRole and
+// AllowRead, which each hold what were separate statements).
 func (s *Spec) builder(name string, legacy bool) (string, error) {
 	roles := s.projectRoles(legacy)
 	policies := s.projectPolicies(legacy)
@@ -107,7 +117,13 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 	own := ownProject()
 
 	stmts := []policy.Statement{
-		{Sid: "AllowIAMRead", Effect: allow, Action: []string{"iam:Get*", "iam:List*"}, Resource: star()},
+		{
+			// The account-wide reads the controllers' Describe and List calls need:
+			// IAM, the bucket list and the key and alias lists.
+			Sid: "AllowRead", Effect: allow,
+			Action:   []string{"iam:Get*", "iam:List*", "s3:ListAllMyBuckets", "kms:ListAliases", "kms:ListKeys"},
+			Resource: star(),
+		},
 		{
 			Sid: "AllowCreateWorkloadRole", Effect: allow, Action: []string{actionCreateRole}, Resource: roles,
 			Arrays: policy.ArrayResource,
@@ -118,21 +134,22 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			},
 		},
 		{
-			Sid: "AllowSetWorkloadBoundary", Effect: allow, Action: []string{actionPutRoleBoundary}, Resource: roles,
-			Arrays: policy.ArrayResource, Condition: []policy.Condition{workload, own},
-		},
-		{
+			// Attach and detach are held to the project's own policies by
+			// iam:PolicyARN, and setting a boundary to the delegated one by
+			// iam:PermissionsBoundary. Each key is absent from the other actions, so
+			// the IfExists form leaves those to the role's tag alone: one statement,
+			// the size of one resource list, instead of three.
 			Sid: "AllowManageOwnRole", Effect: allow,
 			Action: []string{
 				"iam:UpdateRole", "iam:UpdateRoleDescription", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole",
 				"iam:TagRole", "iam:UntagRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy",
+				"iam:AttachRolePolicy", "iam:DetachRolePolicy", actionPutRoleBoundary,
 			},
-			Resource: roles, Arrays: policy.ArrayResource, Condition: []policy.Condition{own},
-		},
-		{
-			Sid: "AllowAttachOwnPolicy", Effect: allow, Action: []string{"iam:AttachRolePolicy", "iam:DetachRolePolicy"},
 			Resource: roles, Arrays: policy.ArrayResource,
-			Condition: []policy.Condition{own, condList("ArnLike", "iam:PolicyARN", policies)},
+			Condition: []policy.Condition{
+				own, condList("ArnLikeIfExists", "iam:PolicyARN", policies),
+				cond("ArnLikeIfExists", condPermissionsBoundary, s.DelegateARNs(name)...),
+			},
 		},
 		{
 			Sid: "AllowManageOwnPolicy", Effect: allow,
@@ -155,7 +172,6 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			},
 			Resource: s.projectBuckets(legacy, false), Arrays: policy.ArrayResource,
 		},
-		{Sid: "AllowBucketList", Effect: allow, Action: []string{"s3:ListAllMyBuckets"}, Resource: star()},
 		{
 			// A key has no tag before it exists, so creation is conditioned on the
 			// request tag. CreateKey with Tags is also authorized as
@@ -186,7 +202,28 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			Sid: "AllowOwnAlias", Effect: allow, Action: []string{"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"},
 			Resource: []string{fmt.Sprintf("arn:%s:kms:*:*:alias/%s-%s-*", s.Partition, tagCluster, tagProject)},
 		},
-		{Sid: "AllowKeyList", Effect: allow, Action: []string{"kms:ListAliases", "kms:ListKeys"}, Resource: star()},
+		{
+			// Tables are created tagged for the project (a table has no tag before
+			// it exists, so creation is conditioned on the request tag; CreateTable
+			// with Tags is also authorized as dynamodb:TagResource) and managed
+			// while they carry the builder's project tag. Settings and tags only:
+			// no item action, no DeleteTable (a project's tables are retained, not
+			// deleted by the controller) and no replica, stream or backup action.
+			// Describe* is the controller's read set (table, continuous backups,
+			// time to live, Kinesis destinations); the other Describe actions
+			// belong to resources this pattern does not name.
+			Sid: "AllowCreateOwnTable", Effect: allow, Action: []string{"dynamodb:CreateTable", "dynamodb:TagResource"},
+			Resource:  s.projectTables(),
+			Condition: []policy.Condition{cond(condStringEquals, "aws:RequestTag/project", tagProject)},
+		},
+		{
+			Sid: "AllowManageOwnTable", Effect: allow,
+			Action: []string{
+				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:UpdateTable",
+				"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive", "dynamodb:TagResource", "dynamodb:UntagResource",
+			},
+			Resource: s.projectTables(), Condition: []policy.Condition{own},
+		},
 
 		// Guards. The Denies on create and tag compare values (setting the
 		// builder's own value is fine); the Deny on untag forbids removing either key.
