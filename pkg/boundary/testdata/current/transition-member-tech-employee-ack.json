@@ -196,6 +196,7 @@
       "Action": [
         "dynamodb:Describe*",
         "dynamodb:ListTagsOfResource",
+        "dynamodb:GetResourcePolicy",
         "dynamodb:UpdateTable",
         "dynamodb:UpdateContinuousBackups",
         "dynamodb:UpdateTimeToLive",

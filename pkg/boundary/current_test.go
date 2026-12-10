@@ -539,11 +539,19 @@ func TestBuildersAdministerOnlyOwnTables(t *testing.T) {
 			// What the controller needs to create and reconcile a table with
 			// point-in-time recovery and tags, and no more.
 			for _, want := range []string{
-				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:UpdateTable",
+				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:GetResourcePolicy", "dynamodb:UpdateTable",
 				"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive", "dynamodb:TagResource", "dynamodb:UntagResource",
 			} {
 				if !slices.Contains(asList(manage.Action), want) {
 					t.Errorf("%s %s: no %s", form, name, want)
+				}
+			}
+
+			// The read path of every Table reconcile calls GetResourcePolicy;
+			// writing or deleting a resource policy is not the builder's.
+			for _, no := range []string{"dynamodb:PutResourcePolicy", "dynamodb:DeleteResourcePolicy", "dynamodb:DeleteTable"} {
+				if slices.Contains(asList(manage.Action), no) {
+					t.Errorf("%s %s: allows %s", form, name, no)
 				}
 			}
 
@@ -554,8 +562,8 @@ func TestBuildersAdministerOnlyOwnTables(t *testing.T) {
 
 				switch a {
 				case "dynamodb:CreateTable", "dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:Describe*",
-					"dynamodb:ListTagsOfResource", "dynamodb:UpdateTable", "dynamodb:UpdateContinuousBackups",
-					"dynamodb:UpdateTimeToLive":
+					"dynamodb:ListTagsOfResource", "dynamodb:GetResourcePolicy", "dynamodb:UpdateTable",
+					"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive":
 				default:
 					t.Errorf("%s %s: allows %s", form, name, a)
 				}

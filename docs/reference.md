@@ -851,8 +851,9 @@ and an IAM controller or deployer with no delegate.
   aliases `alias/<cluster>-<project>-*`; creates keys only with `aws:RequestTag/project` equal to its own, and
   manages keys that carry its tag;
 - creates DynamoDB tables named `<cluster>-<project>-*` only with `aws:RequestTag/project` equal to its own, and
-  administers those that carry its tag: describe, tags, `UpdateTable`, continuous backups (point-in-time recovery)
-  and time to live. No item action and no `DeleteTable` (the controller retains a table);
+  administers those that carry its tag: describe, tags, `GetResourcePolicy` (the controller reads it on every
+  reconcile), `UpdateTable`, continuous backups (point-in-time recovery) and time to live. No item action, no
+  `DeleteTable` (the controller retains a table) and no `PutResourcePolicy` or `DeleteResourcePolicy`;
 - is **denied** setting `project` or `cluster` to any other value on `iam:CreateRole` and `iam:TagRole`, and
   `iam:UntagRole` of either key, because the workload boundary scopes keys, buckets and repositories by the
   role's `project` tag: a role re-tagged for another project would reach its data;
