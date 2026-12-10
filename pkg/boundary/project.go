@@ -211,7 +211,9 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			// deleted by the controller) and no replica, stream or backup action.
 			// Describe* is the controller's read set (table, continuous backups,
 			// time to live, Kinesis destinations); the other Describe actions
-			// belong to resources this pattern does not name.
+			// belong to resources this pattern does not name. GetResourcePolicy
+			// is read on every reconcile (the controller's read path tolerates
+			// only PolicyNotFound); Put/DeleteResourcePolicy stay out.
 			Sid: "AllowCreateOwnTable", Effect: allow, Action: []string{"dynamodb:CreateTable", "dynamodb:TagResource"},
 			Resource:  s.projectTables(),
 			Condition: []policy.Condition{cond(condStringEquals, "aws:RequestTag/project", tagProject)},
@@ -219,7 +221,7 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 		{
 			Sid: "AllowManageOwnTable", Effect: allow,
 			Action: []string{
-				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:UpdateTable",
+				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:GetResourcePolicy", "dynamodb:UpdateTable",
 				"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive", "dynamodb:TagResource", "dynamodb:UntagResource",
 			},
 			Resource: s.projectTables(), Condition: []policy.Condition{own},
