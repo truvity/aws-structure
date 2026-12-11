@@ -815,8 +815,9 @@ func (s *Spec) auditAs(name string) (string, error) {
 // default, ACK IAM, CAPA, EKS Auto Mode node, deploy, project, audit), then the
 // role/controller/project shapes (role admin, role deployer, role auditor, the
 // five ACK controllers, the project builder, the employee builder, the project
-// workload), then Grun, then the edge installation, then the Extra boundaries in the order given. A generation whose names are all empty is left out, except Default
-// and EKSAutoNode, which are always rendered. The viewer is deprecated (use the
+// workload), then Grun, then the edge installation, then the Extra boundaries in
+// the order given. A generation whose names are all empty is left out, except
+// Default and EKSAutoNode, which are always rendered. The viewer is deprecated (use the
 // default) and kept for existing roles; it is the default's document.
 func Policies(s Spec) ([]registry.Boundary, error) {
 	if err := s.Validate(); err != nil {

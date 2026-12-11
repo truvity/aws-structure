@@ -73,8 +73,9 @@ func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *te
 	st := statements(t, doc)
 
 	k := st["AllowKMSSignOwnInstallationKeys"]
-	if want := []string{"kms:DeriveSharedSecret", "kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"}; !slices.Equal(slices.Sorted(slices.Values(asList(k.Action))), want) {
-		t.Errorf("key actions %v, want exactly %v", asList(k.Action), want)
+	wantKeys := []string{"kms:DeriveSharedSecret", "kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"}
+	if !slices.Equal(slices.Sorted(slices.Values(asList(k.Action))), wantKeys) {
+		t.Errorf("key actions %v, want exactly %v", asList(k.Action), wantKeys)
 	}
 
 	d := st["AllowDynamoDBOwnInstallationTables"]
