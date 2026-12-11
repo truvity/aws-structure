@@ -86,13 +86,19 @@ func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *te
 	}
 
 	if r := asList(d.Resource); len(r) != 1 || r[0] != "arn:part:dynamodb:*:*:table/*" {
-		t.Errorf("table statement reaches %v, want table ARNs only", r)
+		t.Errorf("table statement reaches %v, want table/* (a table's indexes and streams included, gated by the table's tag; no stream action is allowed)", r)
 	}
 
 	for sid, s := range map[string]fullStatement{"keys": k, "tables": d} {
-		if len(s.Condition) != 2 || len(s.Condition["StringEquals"]) != 1 ||
-			s.Condition["StringEquals"]["aws:ResourceTag/installation"] != "${aws:PrincipalTag/installation}" {
-			t.Errorf("%s: condition %v, want the installation tag match and the non-empty guard", sid, s.Condition)
+		eq := s.Condition["StringEquals"]
+		if len(s.Condition) != 2 || len(eq) != 2 ||
+			eq["aws:ResourceTag/installation"] != "${aws:PrincipalTag/installation}" {
+			t.Errorf("%s: condition %v, want the installation tag match, the account match and the non-empty guard", sid, s.Condition)
+		}
+
+		// The resource is in the principal's own account.
+		if eq["aws:ResourceAccount"] != "${aws:PrincipalAccount}" {
+			t.Errorf("%s: no own-account condition: %v", sid, s.Condition)
 		}
 
 		// An empty or missing installation tag on the principal matches nothing.
@@ -107,6 +113,13 @@ func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *te
 
 	if x := st["DenyIAM"]; x.Effect != "Deny" || !slices.Equal(asList(x.Action), []string{"iam:*"}) {
 		t.Errorf("DenyIAM is %+v", x)
+	}
+
+	// No stream action, and no action that creates or changes a table or a key.
+	for _, a := range actionsOfEffect(t, doc, "Allow") {
+		if strings.Contains(a, "Stream") || strings.Contains(a, "Transact") {
+			t.Errorf("allows %s: streams are not allowed, and a transaction is authorized by its item actions", a)
+		}
 	}
 
 	// Nothing outside KMS and DynamoDB is allowed; the exact lists above keep

@@ -890,9 +890,14 @@ name, so a new site needs no IAM change: its keys are usable as soon as they car
 
 | Statement | Allows | Condition |
 |---|---|---|
-| `AllowKMSSignOwnInstallationKeys` | `kms:Sign`, `kms:GetPublicKey`, `kms:DescribeKey`, `kms:DeriveSharedSecret` on any key | `aws:ResourceTag/installation` equals `${aws:PrincipalTag/installation}`, and `aws:PrincipalTag/installation` is `StringLike` `?*` (a tag value can be empty, and an empty value on both sides would match; an empty or missing principal tag matches nothing) |
-| `AllowDynamoDBOwnInstallationTables` | `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem`, `ConditionCheckItem`, `DeleteItem` on table ARNs only | the same, both conditions |
+| `AllowKMSSignOwnInstallationKeys` | `kms:Sign`, `kms:GetPublicKey`, `kms:DescribeKey`, `kms:DeriveSharedSecret` on any key | `aws:ResourceTag/installation` equals `${aws:PrincipalTag/installation}`, `aws:ResourceAccount` equals `${aws:PrincipalAccount}` (the principal's own account), and `aws:PrincipalTag/installation` is `StringLike` `?*` (a tag value can be empty, and an empty value on both sides would match; an empty or missing principal tag matches nothing) |
+| `AllowDynamoDBOwnInstallationTables` | `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem`, `ConditionCheckItem`, `DeleteItem` on `table/*` | the same three conditions |
 | `DenyIAM` | denies `iam:*`, so the role cannot tag, re-tag or pass a role and the chain ends here | |
+
+The table `Resource` is `table/*`, and IAM's `*` spans a `/`, so it also covers a table's indexes and streams. A
+`Query` on an index is allowed and still gated by the table's `installation` tag (an index has no tag of its own);
+no stream action is allowed. Transactions (`TransactWriteItems`, `TransactGetItems`) are authorized by the item
+actions they carry, so they work on the role's own tables; there is no transaction action to grant or deny.
 
 Nothing else is allowed: no `kms:Decrypt`, `Encrypt`, `ReEncrypt*`, `GenerateDataKey*` or `Verify`, no key or table
 administration, no `Scan`, no `DescribeTable`, no S3, ECR, SSM, Secrets Manager, STS or SQS. It is a leaf: `Validate` refuses
