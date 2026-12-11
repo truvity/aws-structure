@@ -21,28 +21,36 @@ import (
 const tagInstallation = "${aws:PrincipalTag/installation}"
 
 // ownInstallation is the condition of both allows: the resource carries the
-// principal's installation tag, and the principal's tag is not empty. A tag
-// value may be an empty string, and an empty value on both sides would
-// otherwise match; StringLike "?*" needs at least one character, and a missing
-// tag fails it too.
+// principal's installation tag and lives in the principal's own account, and
+// the principal's tag is not empty. A tag value may be an empty string, and an
+// empty value on both sides would otherwise match; StringLike "?*" needs at
+// least one character, and a missing tag fails it too.
 func ownInstallation() []policy.Condition {
 	return []policy.Condition{
 		cond(condStringEquals, "aws:ResourceTag/installation", tagInstallation),
+		cond(condStringEquals, "aws:ResourceAccount", "${aws:PrincipalAccount}"),
 		cond("StringLike", "aws:PrincipalTag/installation", "?*"),
 	}
 }
 
 // edgeInstallation is the boundary of an edge installation's role. It allows
-// two things, both on resources whose installation tag equals the role's:
+// two things, both on resources in the role's own account whose installation
+// tag equals the role's:
 //
 //   - the KMS actions that sign and verify a token's origin: Sign,
 //     GetPublicKey, DescribeKey and DeriveSharedSecret. No Decrypt, Encrypt,
 //     ReEncrypt, GenerateDataKey or Verify: the service signs and publishes
 //     public halves, and agrees a key; it does not wrap or unwrap data;
 //   - the item actions of a DynamoDB table (reads by key and query, writes,
-//     deletes and the condition check a transaction carries). Tables only: no
-//     index or stream ARN, no Scan, no table creation, deletion or settings,
-//     and no DescribeTable.
+//     deletes and the condition check a transaction carries). No Scan, no
+//     table creation, deletion or settings, no DescribeTable, and no stream
+//     action. The Resource, table/*, also covers a table's indexes and
+//     streams (IAM's * spans a "/"), so a Query on an index is allowed, and it
+//     is still gated by the table's installation tag; the table's tag, not the
+//     index, is what the condition reads. Transactions (TransactWriteItems,
+//     TransactGetItems) are authorized by the item actions they carry, so
+//     they work on the role's own tables; there is no transaction action to
+//     grant or deny.
 //
 // Nothing else is allowed: no S3, ECR, SSM, Secrets Manager, STS, SQS or IAM
 // action, and no key or table administration. DenyIAM states the last part
@@ -59,7 +67,8 @@ func (s *Spec) edgeInstallation() (string, error) {
 		{
 			// DynamoDB evaluates aws:ResourceTag on a table for its item actions, so
 			// the tag scopes them as it does the keys. A transaction is authorized
-			// by the item actions it carries (there is no action of its own).
+			// by the item actions it carries (there is no action of its own), so
+			// it works on the role's own tables.
 			Sid: "AllowDynamoDBOwnInstallationTables", Effect: allow,
 			Action: []string{
 				"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PutItem",
