@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.44.1
+
+- Dependency updates.
+
 ## v0.44.0
 
 - **`boundary`: the per-project ACK builder boundary (`pb@tech-project-ack`) lets the builder administer its project's own DynamoDB tables.** It may create tables named `<cluster>-<project>-*` only with the request tag `project` equal to its own (`dynamodb:CreateTable`, `TagResource`). On tables carrying its `project` tag it may `Describe*`, `ListTagsOfResource`, `UpdateTable`, `UpdateContinuousBackups`, `UpdateTimeToLive`, `TagResource`, `UntagResource` and `GetResourcePolicy` (the ACK DynamoDB controller reads it on every reconcile). No item actions, no `DeleteTable`, and no resource-policy writes. This is for moving the per-project ACK builders from `pb@deploy` to `pb@tech-project-ack`; attach the new version.
