@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.44.2
+
+- Dependency updates.
+
 ## v0.44.1
 
 - Dependency updates.
