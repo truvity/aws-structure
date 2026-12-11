@@ -3,6 +3,12 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.44.0
+
+- **`boundary`: the per-project ACK builder boundary (`pb@tech-project-ack`) lets the builder administer its project's own DynamoDB tables.** It may create tables named `<cluster>-<project>-*` only with the request tag `project` equal to its own (`dynamodb:CreateTable`, `TagResource`). On tables carrying its `project` tag it may `Describe*`, `ListTagsOfResource`, `UpdateTable`, `UpdateContinuousBackups`, `UpdateTimeToLive`, `TagResource`, `UntagResource` and `GetResourcePolicy` (the ACK DynamoDB controller reads it on every reconcile). No item actions, no `DeleteTable`, and no resource-policy writes. This is for moving the per-project ACK builders from `pb@deploy` to `pb@tech-project-ack`; attach the new version.
+- **`boundary`: to fit IAM's size limit, the builder's statements are regrouped without widening what they allow.** `AllowIAMRead`, `AllowBucketList` and `AllowKeyList` become one `AllowRead`. `AllowSetWorkloadBoundary` and `AllowAttachOwnPolicy` fold into `AllowManageOwnRole`, with their `iam:PermissionsBoundary` and `iam:PolicyARN` guards written `ArnLikeIfExists`. One effect is stricter: the other role-management actions in that statement (for example `PutRolePolicy`, `DeleteRolePolicy`, `UpdateAssumeRolePolicy`) now also require any boundary present on the role to be the delegate one. If a project role carries a different boundary, expect `AccessDenied` on it.
+- **Go 1.27.5 and `golang.org/x/net` v0.64.0**, for GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (both modules).
+
 ## v0.43.0
 
 - **`boundary`: the project workload boundary (`Names.ProjectWorkload`) allows `dynamodb:UpdateItem` on the project's own tables.** It joins `AllowDynamoDBOwnProjectTables` under the same condition (`aws:ResourceTag/project` equals the principal's `project` tag), on table ARNs only, for atoom 0.13's `store/dynamodb`, which makes conditional updates. Additive; the workload document changes in both forms, so attach the new version.
