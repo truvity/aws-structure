@@ -51,6 +51,13 @@ type Names struct {
 	// component returns (github.com/truvity/grun/boundary). Kept for one
 	// release.
 	Grun string
+	// EdgeInstallation is the boundary of an edge installation's role: the
+	// role of one vendor and one customer that signs session tokens with KMS
+	// keys and keeps its state in one DynamoDB table, both found by the
+	// installation tag. Optional and independent of both generations: leave
+	// it empty to render none. It is a leaf; the caller's Hierarchy names who
+	// delegates it.
+	EdgeInstallation string
 }
 
 // ACKScope names the platform's own ACK-managed resources: what the
@@ -300,7 +307,8 @@ func (s *Spec) validateDistinctNames() []error {
 
 	seen := map[string]string{}
 
-	all := append([][2]string{{"Names.Default", s.Names.Default}, {"Names.EKSAutoNode", s.Names.EKSAutoNode}, {"Names.Grun", s.Names.Grun}},
+	all := append([][2]string{{"Names.Default", s.Names.Default}, {"Names.EKSAutoNode", s.Names.EKSAutoNode}, {"Names.Grun", s.Names.Grun},
+		{"Names.EdgeInstallation", s.Names.EdgeInstallation}},
 		append(s.legacyNames(), s.currentNames()...)...)
 
 	extras := s.extras()
@@ -332,7 +340,7 @@ func (s *Spec) leaves() map[string]bool {
 		s.Names.RoleAuditor: true, s.Names.ProjectWorkload: true,
 		s.Names.ACKControllerEKS: true, s.Names.ACKControllerS3: true,
 		s.Names.ACKControllerKMS: true, s.Names.ACKControllerDynamoDB: true,
-		s.Names.Grun: true,
+		s.Names.Grun: true, s.Names.EdgeInstallation: true,
 	}
 	delete(leaves, "") // an empty name is reported by the required-names check
 
@@ -807,7 +815,7 @@ func (s *Spec) auditAs(name string) (string, error) {
 // default, ACK IAM, CAPA, EKS Auto Mode node, deploy, project, audit), then the
 // role/controller/project shapes (role admin, role deployer, role auditor, the
 // five ACK controllers, the project builder, the employee builder, the project
-// workload), then Grun, then the Extra boundaries in the order given. A generation whose names are all empty is left out, except Default
+// workload), then Grun, then the edge installation, then the Extra boundaries in the order given. A generation whose names are all empty is left out, except Default
 // and EKSAutoNode, which are always rendered. The viewer is deprecated (use the
 // default) and kept for existing roles; it is the default's document.
 func Policies(s Spec) ([]registry.Boundary, error) {
@@ -847,6 +855,7 @@ func Policies(s Spec) ([]registry.Boundary, error) {
 		{s.Names.EmployeeACK, s.employeeACK},
 		{s.Names.ProjectWorkload, s.projectWorkload},
 		{s.Names.Grun, s.grun},
+		{s.Names.EdgeInstallation, s.edgeInstallation},
 	} {
 		if sh.name == "" {
 			continue

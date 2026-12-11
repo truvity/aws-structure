@@ -1,0 +1,52 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowKMSSignOwnInstallationKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Sign",
+        "kms:GetPublicKey",
+        "kms:DescribeKey",
+        "kms:DeriveSharedSecret"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/installation}"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/installation": "?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowDynamoDBOwnInstallationTables",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:DeleteItem"
+      ],
+      "Resource": "arn:part:dynamodb:*:*:table/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/installation}"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/installation": "?*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyIAM",
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "Resource": "*"
+    }
+  ]
+}

@@ -879,6 +879,27 @@ room first (the builder's reads, and its role actions with the attach and bounda
 for that reason).
 Each document has a golden file in `pkg/boundary/testdata/current`; `go test ./pkg/boundary -update` rewrites them.
 
+### The edge installation boundary (`EdgeInstallation`)
+
+`Names.EdgeInstallation` names one more boundary, optional and independent of both generations (leave it empty
+to render none; naming it changes no other document, and adds the name to the delegator's list only if the
+caller's `Hierarchy` says so). It bounds the role of an edge installation: one vendor and one customer, one edge
+gateway spanning every site behind it, running a service that signs tokens with KMS keys and keeps its state in
+one DynamoDB table. It reads one principal tag, `installation`, and matches it to the resource tag of the same
+name, so a new site needs no IAM change: its keys are usable as soon as they carry the tag.
+
+| Statement | Allows | Condition |
+|---|---|---|
+| `AllowKMSSignOwnInstallationKeys` | `kms:Sign`, `kms:GetPublicKey`, `kms:DescribeKey`, `kms:DeriveSharedSecret` on any key | `aws:ResourceTag/installation` equals `${aws:PrincipalTag/installation}`, and `aws:PrincipalTag/installation` is `StringLike` `?*` (a tag value can be empty, and an empty value on both sides would match; an empty or missing principal tag matches nothing) |
+| `AllowDynamoDBOwnInstallationTables` | `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem`, `ConditionCheckItem`, `DeleteItem` on table ARNs only | the same, both conditions |
+| `DenyIAM` | denies `iam:*`, so the role cannot tag, re-tag or pass a role and the chain ends here | |
+
+Nothing else is allowed: no `kms:Decrypt`, `Encrypt`, `ReEncrypt*`, `GenerateDataKey*` or `Verify`, no key or table
+administration, no `Scan`, no `DescribeTable`, no S3, ECR, SSM, Secrets Manager, STS or SQS. It is a leaf: `Validate` refuses
+delegates on it and a name shared with another boundary. Inside one installation IAM does not keep the sites
+apart; the service's own per-site keys do. Its golden file is
+`pkg/boundary/testdata/current/final-member-tech-edge-installation.json`.
+
 ### The runners boundary (`Grun`, deprecated)
 
 _Deprecated: declare the boundary as an `Extra` (next section), with the document the stack returns. `Names.Grun` and `Spec.Grun` stay for one release and render what the `Extra` of the same document renders._
