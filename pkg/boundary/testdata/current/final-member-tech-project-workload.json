@@ -53,6 +53,7 @@
         "dynamodb:PutItem",
         "dynamodb:Scan",
         "dynamodb:UpdateItem",
+        "dynamodb:ConditionCheckItem",
         "dynamodb:DeleteItem",
         "dynamodb:TransactWriteItems",
         "dynamodb:DescribeTable"

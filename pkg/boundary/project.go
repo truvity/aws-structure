@@ -337,10 +337,12 @@ func (s *Spec) projectWorkload() (string, error) {
 			// keys scopes them. Tables only: no index or stream ARN. Scan is
 			// for atoom's store/dynamodb, which lists a table by scanning it,
 			// and UpdateItem for its conditional updates (atoom 0.13.0).
+			// ConditionCheckItem lets a TransactWriteItems carry a ConditionCheck
+			// element: without it the whole transaction is denied.
 			Sid: "AllowDynamoDBOwnProjectTables", Effect: allow,
 			Action: []string{
 				"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PutItem",
-				"dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems", "dynamodb:DescribeTable",
+				"dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems", "dynamodb:DescribeTable",
 			},
 			Resource:  []string{fmt.Sprintf("arn:%s:dynamodb:*:*:table/*", s.Partition)},
 			Condition: []policy.Condition{ownProject()},
