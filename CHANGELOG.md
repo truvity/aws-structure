@@ -3,6 +3,12 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.45.0
+
+- **`boundary`: the edge installation boundary (`pb@tech-edge-installation`) refuses any change to the tags its access rests on.** A new `DenyTagChangeOnKeysAndTables` refuses `kms:TagResource`, `kms:UntagResource`, `dynamodb:TagResource` and `dynamodb:UntagResource` on any resource, which also refuses creating a key or a table with tags. A new `DenySessionTagsOnProtectedKeys` refuses `sts:TagSession` that names `installation`, `customer`, `cluster`, `component` or `project`, in any case. The allowlist reaches none of these actions, so nothing the role does today changes; the Denies keep it so if an Allow is widened later. They bound only this role: who may tag a key or a table, and which session tags the role gets when assumed, stay with those principals' policies and the role's trust policy. Only the edge installation document changes; attach the new version.
+- **`boundary`: the project and employee builders (`Names.ProjectACK`, `Names.EmployeeACK`) cannot set or remove the `installation` tag.** A new `DenyInstallTag` refuses, in any service, a request whose tag keys include `installation`, compared without regard to case. A request that names no tag key, or only `project` or `cluster`, is not touched. Before this, a builder could tag its own project's keys and tables `installation=<value>` and so make them usable by an edge installation's role.
+- **`boundary`: to fit IAM's size limit, the builder documents are compacted without changing what any statement allows or denies.** The two unconditioned Denies (retiring a key, and removing a role's or a user's boundary) become one `DenyKeyRetireBoundaryDelete`. Seven statement ids are shorter: `AllowCreateWorkloadRole` → `AllowCreateRole`, `AllowManageOwnPolicy` → `AllowOwnPolicy`, `AllowPassOwnRoleToPodIdentity` → `AllowPassOwnRole`, `AllowOwnBucketAdmin` → `AllowBucketAdmin`, `DenyRetagProjectOrCluster` → `DenyRetagProject`, `DenyUntagProjectOrCluster` → `DenyUntagOwnTags`, `DenyPlatformMintedRoles` → `DenyMintedRoles`. If anything matches these documents by statement id, update it. The transition form of the project builder is now 6140 of IAM's 6144 characters, so the next statement there must free space first. Both builder documents change in both forms; attach the new versions.
+
 ## v0.44.2
 
 - Dependency updates.
