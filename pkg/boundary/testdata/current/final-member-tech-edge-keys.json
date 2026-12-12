@@ -1,0 +1,221 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowCreateEdgeSigningKey",
+      "Effect": "Allow",
+      "Action": "kms:CreateKey",
+      "Resource": "*",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "installation",
+            "customer",
+            "cluster",
+            "component",
+            "project"
+          ]
+        },
+        "StringEquals": {
+          "kms:KeySpec": "ECC_NIST_P256",
+          "kms:KeyUsage": "SIGN_VERIFY"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/vendor": "?*",
+          "aws:RequestTag/installation": "${aws:PrincipalTag/vendor}-edge-?*"
+        },
+        "StringNotLike": {
+          "aws:PrincipalTag/vendor": [
+            "*-edge-*",
+            "*/*"
+          ],
+          "aws:RequestTag/installation": "?????????????????????????????????*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowTagEdgeKeyAtCreate",
+      "Effect": "Allow",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "installation",
+            "customer",
+            "cluster",
+            "component",
+            "project"
+          ]
+        },
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/vendor": "?*",
+          "aws:RequestTag/installation": "${aws:PrincipalTag/vendor}-edge-?*"
+        },
+        "StringNotLike": {
+          "aws:PrincipalTag/vendor": [
+            "*-edge-*",
+            "*/*"
+          ],
+          "aws:RequestTag/installation": "?????????????????????????????????*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowEdgeSessionAliases",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateAlias",
+        "kms:UpdateAlias",
+        "kms:DeleteAlias"
+      ],
+      "Resource": [
+        "arn:part:kms:*:*:alias/${aws:PrincipalTag/vendor}/*/edge/session/*",
+        "arn:part:kms:*:*:key/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/vendor": "?*"
+        },
+        "StringNotLike": {
+          "aws:PrincipalTag/vendor": [
+            "*-edge-*",
+            "*/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AllowManageEdgeSigningKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:ListResourceTags",
+        "kms:EnableKey",
+        "kms:DisableKey"
+      ],
+      "Resource": "arn:part:kms:*:*:key/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/vendor": "?*",
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/vendor}-edge-?*"
+        },
+        "StringNotLike": {
+          "aws:PrincipalTag/vendor": [
+            "*-edge-*",
+            "*/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AllowRetireEdgeSigningKeys",
+      "Effect": "Allow",
+      "Action": "kms:ScheduleKeyDeletion",
+      "Resource": "arn:part:kms:*:*:key/*",
+      "Condition": {
+        "NumericGreaterThanEquals": {
+          "kms:ScheduleKeyDeletionPendingWindowInDays": "30"
+        },
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/vendor": "?*",
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/vendor}-edge-?*"
+        },
+        "StringNotLike": {
+          "aws:PrincipalTag/vendor": [
+            "*-edge-*",
+            "*/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AllowListAliases",
+      "Effect": "Allow",
+      "Action": "kms:ListAliases",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyRetagInstallation",
+      "Effect": "Deny",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": "installation"
+        },
+        "Null": {
+          "aws:ResourceTag/installation": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyUntagInstallation",
+      "Effect": "Deny",
+      "Action": "kms:UntagResource",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": "installation"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTagOrAliasOutsideSessionAliases",
+      "Effect": "Deny",
+      "Action": [
+        "kms:TagResource",
+        "kms:CreateAlias"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotLike": {
+          "kms:ResourceAliases": "alias/${aws:PrincipalTag/vendor}/*/edge/session/*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyCancelKeyDeletion",
+      "Effect": "Deny",
+      "Action": "kms:CancelKeyDeletion",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIAM",
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenySessionTagsOnProtectedKeys",
+      "Effect": "Deny",
+      "Action": "sts:TagSession",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "vendor",
+            "installation",
+            "customer",
+            "cluster",
+            "component",
+            "project"
+          ]
+        }
+      }
+    }
+  ]
+}
