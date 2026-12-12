@@ -130,7 +130,8 @@ func (s *Spec) hierarchy() []Entry {
 
 // builtinNames returns every boundary name the Names fields give.
 func (s *Spec) builtinNames() map[string]bool {
-	out := map[string]bool{s.Names.Default: true, s.Names.EKSAutoNode: true, s.Names.Grun: true, s.Names.EdgeInstallation: true}
+	out := map[string]bool{s.Names.Default: true, s.Names.EKSAutoNode: true, s.Names.Grun: true, s.Names.EdgeInstallation: true,
+		s.Names.EdgeInstallationDeployer: true, s.Names.EdgeKeys: true}
 
 	for _, n := range append(s.legacyNames(), s.currentNames()...) {
 		out[n[1]] = true

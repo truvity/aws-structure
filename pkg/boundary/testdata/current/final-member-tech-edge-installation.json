@@ -2,14 +2,55 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "AllowKMSSignOwnInstallationKeys",
+      "Sid": "AllowSignOwnSessionKeys",
       "Effect": "Allow",
       "Action": [
         "kms:Sign",
-        "kms:GetPublicKey",
-        "kms:DescribeKey",
-        "kms:DeriveSharedSecret"
+        "kms:GetPublicKey"
       ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringLike": {
+          "kms:ResourceAliases": "alias/*/*/edge/session/*"
+        },
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/installation}",
+          "kms:KeySpec": "ECC_NIST_P256",
+          "kms:KeyUsage": "SIGN_VERIFY"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/installation": "?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowDeriveOwnWrappingKey",
+      "Effect": "Allow",
+      "Action": [
+        "kms:DeriveSharedSecret",
+        "kms:GetPublicKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringLike": {
+          "kms:ResourceAliases": "alias/*/*/edge/installation/wrapping"
+        },
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/installation}",
+          "kms:KeySpec": "ECC_NIST_P384",
+          "kms:KeyUsage": "KEY_AGREEMENT"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/installation": "?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowDescribeOwnInstallationKeys",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
       "Resource": "*",
       "Condition": {
         "StringEquals": {

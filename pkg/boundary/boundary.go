@@ -58,6 +58,19 @@ type Names struct {
 	// it empty to render none. It is a leaf; the caller's Hierarchy names who
 	// delegates it.
 	EdgeInstallation string
+	// EdgeInstallationDeployer is the boundary of the role that makes an edge
+	// installation's role, wrapping key and table (see EdgeInstallation): it may
+	// create that role only under the EdgeInstallation boundary, so the
+	// hierarchy must give it exactly that one delegate, and Names.EdgeInstallation
+	// must be set. Optional and independent of both generations: leave it empty
+	// to render none.
+	EdgeInstallationDeployer string
+	// EdgeKeys is the boundary of the role of one vendor's deployer that makes
+	// the per-site signing keys of that vendor's edge installations. One
+	// document serves every vendor: it reads the role's own tag "vendor". A leaf.
+	// Optional and independent of both generations: leave it empty to render
+	// none.
+	EdgeKeys string
 }
 
 // ACKScope names the platform's own ACK-managed resources: what the
@@ -253,6 +266,14 @@ func (s *Spec) Validate() error {
 		needEntries = append(needEntries, s.Names.Grun)
 	}
 
+	if s.Names.EdgeInstallationDeployer != "" {
+		needEntries = append(needEntries, s.Names.EdgeInstallationDeployer)
+
+		if s.Names.EdgeInstallation == "" {
+			errs = append(errs, errors.New("spec: Names.EdgeInstallationDeployer needs Names.EdgeInstallation, the boundary it delegates"))
+		}
+	}
+
 	errs = append(errs, s.validateGrun()...)
 	errs = append(errs, s.validateExtras()...)
 	errs = append(errs, s.validateCDKBootstraps()...)
@@ -308,7 +329,8 @@ func (s *Spec) validateDistinctNames() []error {
 	seen := map[string]string{}
 
 	all := append([][2]string{{"Names.Default", s.Names.Default}, {"Names.EKSAutoNode", s.Names.EKSAutoNode}, {"Names.Grun", s.Names.Grun},
-		{"Names.EdgeInstallation", s.Names.EdgeInstallation}},
+		{"Names.EdgeInstallation", s.Names.EdgeInstallation}, {"Names.EdgeInstallationDeployer", s.Names.EdgeInstallationDeployer},
+		{"Names.EdgeKeys", s.Names.EdgeKeys}},
 		append(s.legacyNames(), s.currentNames()...)...)
 
 	extras := s.extras()
@@ -340,7 +362,7 @@ func (s *Spec) leaves() map[string]bool {
 		s.Names.RoleAuditor: true, s.Names.ProjectWorkload: true,
 		s.Names.ACKControllerEKS: true, s.Names.ACKControllerS3: true,
 		s.Names.ACKControllerKMS: true, s.Names.ACKControllerDynamoDB: true,
-		s.Names.Grun: true, s.Names.EdgeInstallation: true,
+		s.Names.Grun: true, s.Names.EdgeInstallation: true, s.Names.EdgeKeys: true,
 	}
 	delete(leaves, "") // an empty name is reported by the required-names check
 
@@ -394,6 +416,12 @@ func (s *Spec) validateHierarchy() []error {
 
 		if e.Name != "" && (e.Name == s.Names.ACKControllerIAM || e.Name == s.Names.RoleDeployer) && len(e.Delegates) == 0 {
 			errs = append(errs, fmt.Errorf("spec: boundary %q must delegate to at least one boundary", e.Name))
+		}
+
+		if e.Name != "" && e.Name == s.Names.EdgeInstallationDeployer &&
+			(len(e.Delegates) != 1 || e.Delegates[0] != s.Names.EdgeInstallation) {
+			errs = append(errs, fmt.Errorf("spec: edge installation deployer boundary %q must delegate to exactly %q, got %v",
+				e.Name, s.Names.EdgeInstallation, e.Delegates))
 		}
 
 		if s.isBuilder(e.Name) && (len(e.Delegates) != 1 || e.Delegates[0] != s.Names.ProjectWorkload) {
@@ -815,8 +843,8 @@ func (s *Spec) auditAs(name string) (string, error) {
 // default, ACK IAM, CAPA, EKS Auto Mode node, deploy, project, audit), then the
 // role/controller/project shapes (role admin, role deployer, role auditor, the
 // five ACK controllers, the project builder, the employee builder, the project
-// workload), then Grun, then the edge installation, then the Extra boundaries in
-// the order given. A generation whose names are all empty is left out, except
+// workload), then Grun, then the edge installation, its deployer and the edge
+// keys, then the Extra boundaries in the order given. A generation whose names are all empty is left out, except
 // Default and EKSAutoNode, which are always rendered. The viewer is deprecated (use the
 // default) and kept for existing roles; it is the default's document.
 func Policies(s Spec) ([]registry.Boundary, error) {
@@ -857,6 +885,8 @@ func Policies(s Spec) ([]registry.Boundary, error) {
 		{s.Names.ProjectWorkload, s.projectWorkload},
 		{s.Names.Grun, s.grun},
 		{s.Names.EdgeInstallation, s.edgeInstallation},
+		{s.Names.EdgeInstallationDeployer, s.edgeInstallationDeployer},
+		{s.Names.EdgeKeys, s.edgeKeys},
 	} {
 		if sh.name == "" {
 			continue

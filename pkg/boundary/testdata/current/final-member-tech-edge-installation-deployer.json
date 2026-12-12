@@ -1,0 +1,367 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowCreateEdgeRole",
+      "Effect": "Allow",
+      "Action": "iam:CreateRole",
+      "Resource": "arn:part:iam::*:role/*-${aws:RequestTag/installation}.app-session",
+      "Condition": {
+        "ArnLike": {
+          "iam:PermissionsBoundary": "arn:part:iam::*:policy/bound@tech-edge-installation"
+        },
+        "StringLike": {
+          "aws:RequestTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowTagEdgeRoleAtCreate",
+      "Effect": "Allow",
+      "Action": "iam:TagRole",
+      "Resource": "arn:part:iam::*:role/*-${aws:RequestTag/installation}.app-session",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowManageEdgeRole",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole*",
+        "iam:ListRole*",
+        "iam:ListAttachedRolePolicies",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:DeleteRole"
+      ],
+      "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowEdgeRolePolicies",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy"
+      ],
+      "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
+      "Condition": {
+        "ArnLike": {
+          "iam:PermissionsBoundary": "arn:part:iam::*:policy/bound@tech-edge-installation"
+        },
+        "StringLike": {
+          "aws:ResourceTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowPassEdgeRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
+      "Condition": {
+        "StringEqualsIfExists": {
+          "iam:PassedToService": "pods.eks.amazonaws.com"
+        },
+        "StringLike": {
+          "aws:ResourceTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowPodIdentityAssociations",
+      "Effect": "Allow",
+      "Action": "eks:*PodIdentityAssociation*",
+      "Resource": [
+        "arn:part:eks:*:${aws:PrincipalAccount}:cluster/${aws:PrincipalTag/cluster}",
+        "arn:part:eks:*:${aws:PrincipalAccount}:podidentityassociation/${aws:PrincipalTag/cluster}/*"
+      ]
+    },
+    {
+      "Sid": "AllowCreateEdgeWrappingKey",
+      "Effect": "Allow",
+      "Action": "kms:CreateKey",
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:MultiRegion": "false"
+        },
+        "StringEquals": {
+          "kms:KeyOrigin": "AWS_KMS",
+          "kms:KeySpec": "ECC_NIST_P384",
+          "kms:KeyUsage": "KEY_AGREEMENT"
+        },
+        "StringLike": {
+          "aws:RequestTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowTagEdgeKeyAtCreate",
+      "Effect": "Allow",
+      "Action": "kms:TagResource",
+      "Resource": "arn:part:kms:*:${aws:PrincipalAccount}:key/*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowEdgeWrappingAlias",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateAlias",
+        "kms:UpdateAlias",
+        "kms:DeleteAlias"
+      ],
+      "Resource": "arn:part:kms:*:${aws:PrincipalAccount}:alias/*/*/edge/installation/wrapping"
+    },
+    {
+      "Sid": "AllowManageEdgeKey",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateAlias",
+        "kms:UpdateAlias",
+        "kms:DeleteAlias",
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:ListResourceTags",
+        "kms:EnableKey",
+        "kms:DisableKey",
+        "kms:ScheduleKeyDeletion"
+      ],
+      "Resource": "arn:part:kms:*:${aws:PrincipalAccount}:key/*",
+      "Condition": {
+        "NumericGreaterThanEqualsIfExists": {
+          "kms:ScheduleKeyDeletionPendingWindowInDays": "30"
+        },
+        "StringEquals": {
+          "kms:KeySpec": "ECC_NIST_P384"
+        },
+        "StringLike": {
+          "aws:ResourceTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowListAliases",
+      "Effect": "Allow",
+      "Action": "kms:ListAliases",
+      "Resource": "*"
+    },
+    {
+      "Sid": "AllowCreateEdgeTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:TagResource"
+      ],
+      "Resource": "arn:part:dynamodb:*:${aws:PrincipalAccount}:table/*-${aws:RequestTag/installation}-session",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowManageEdgeTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Describe*",
+        "dynamodb:ListTagsOfResource",
+        "dynamodb:GetResourcePolicy",
+        "dynamodb:UpdateTable",
+        "dynamodb:UpdateContinuousBackups",
+        "dynamodb:UpdateTimeToLive",
+        "dynamodb:DeleteTable"
+      ],
+      "Resource": "arn:part:dynamodb:*:${aws:PrincipalAccount}:table/*-edge-*-session",
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyLongInstallation",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/installation": "?????????????????????????????????*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyOtherTagKeys",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "aws:TagKeys": [
+            "installation",
+            "customer",
+            "cluster",
+            "component",
+            "project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyRetagInstallation",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": "installation"
+        },
+        "Null": {
+          "aws:ResourceTag/installation": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyUntagInstallation",
+      "Effect": "Deny",
+      "Action": [
+        "iam:UntagRole",
+        "kms:UntagResource",
+        "dynamodb:UntagResource"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": "installation"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimProject",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/project": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimCluster",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/cluster": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimComponent",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/component": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimCustomer",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/customer": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTagAliasedKey",
+      "Effect": "Deny",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringLike": {
+          "kms:ResourceAliases": "alias/*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyRoleWithPath",
+      "Effect": "Deny",
+      "Action": "iam:CreateRole",
+      "Resource": "arn:part:iam::*:role/*/*"
+    },
+    {
+      "Sid": "DenyKeyLockoutBypass",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:BypassPolicyLockoutSafetyCheck": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenySessionTagsOnProtectedKeys",
+      "Effect": "Deny",
+      "Action": "sts:TagSession",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "vendor",
+            "installation",
+            "customer",
+            "cluster",
+            "component",
+            "project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyBoundaryPolicyEdit",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion"
+      ],
+      "Resource": [
+        "arn:part:iam::*:policy/bound@*"
+      ]
+    },
+    {
+      "Sid": "DenyBoundaryChange",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
