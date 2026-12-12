@@ -114,8 +114,8 @@ func resolve(v string, ctx map[string][]string) (string, bool) {
 func conditionHolds(op, key string, want []string, ctx map[string][]string) bool {
 	set, quant := "", ""
 
-	if i := strings.Index(op, ":"); i >= 0 {
-		set, op = op[:i], op[i+1:]
+	if before, after, ok := strings.Cut(op, ":"); ok {
+		set, op = before, after
 	}
 
 	ifExists := strings.HasSuffix(op, "IfExists")
