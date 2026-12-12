@@ -46,6 +46,14 @@
 // stack's own roles (Spec.Grun.RolePrefix) to the listed services and creating
 // the listed service-linked roles. It cannot create a role or a user.
 //
+// EdgeInstallation, EdgeInstallationDeployer and EdgeKeys, each optional beside
+// both generations, are the boundaries of an edge installation: its role at run
+// time (signs with KMS keys and reads and writes one table, all found by one
+// installation tag), the role that makes that role, a wrapping key and the
+// table, and a vendor's role that makes the per-site signing keys. The last two
+// may stamp the installation tag only at creation, only in the shape
+// "<vendor>-edge-<customer>", and never change it.
+//
 // Extra boundaries, passed in Spec.Extra, are declared by a component as a
 // typed policy.Document (github.com/truvity/aws-structure/policy): a name, the
 // component's statements, who delegates it and what it delegates. The package
