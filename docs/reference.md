@@ -976,9 +976,10 @@ Together, a role, key or table that already carries a project, cluster, componen
 that has an alias, cannot be claimed for an installation by stamping it. The one claimable resource left is an untagged,
 unaliased one; the account's rule that every key and table is tagged at creation covers it. DynamoDB may not report a
 request's tag keys on `CreateTable`; the tag value and the name still hold. `DenySessionTagsOnProtectedKeys` is the edge
-installation boundary's, with `vendor` added. The document is within about 160 characters of IAM's limit with the short names the tests use
-(and about 185 with `pb@` names and the `aws` partition), so a new statement needs room made first; `DenyKeyLockoutBypass`
-(`kms:BypassPolicyLockoutSafetyCheck`) is on the vendor keys boundary and was left out of this one for that reason.
+installation boundary's, with `vendor` added. `DenyKeyLockoutBypass` refuses any action that sets
+`kms:BypassPolicyLockoutSafetyCheck` to true (`CreateKey`, `PutKeyPolicy`), on every action, as the vendor keys boundary's
+does for `CreateKey`. The document is within about 20 characters of IAM's limit with the short names the tests use
+(and about 45 with `pb@` names and the `aws` partition), so a new statement needs room made first.
 Golden file `pkg/boundary/testdata/current/final-member-tech-edge-installation-deployer.json`.
 
 **`Names.EdgeKeys`** bounds the role of one vendor's deployer that makes the per-site signing keys of that vendor's

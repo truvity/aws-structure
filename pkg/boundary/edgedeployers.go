@@ -334,6 +334,12 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 			Sid: "DenyRoleWithPath", Effect: deny, Action: []string{actionCreateRole}, Resource: []string{s.roleARN("*/*")},
 		},
 		{
+			// Any action that asks to bypass the key-policy lockout safety check (CreateKey,
+			// PutKeyPolicy): no key of the installation is made or reopened unsafely.
+			Sid: "DenyKeyLockoutBypass", Effect: deny, Action: star(), Resource: star(),
+			Condition: []policy.Condition{cond("Bool", "kms:BypassPolicyLockoutSafetyCheck", "true")},
+		},
+		{
 			Sid: "DenySessionTagsOnProtectedKeys", Effect: deny, Action: []string{"sts:TagSession"}, Resource: star(),
 			Condition: []policy.Condition{
 				cond("ForAnyValue:StringEqualsIgnoreCase", "aws:TagKeys", append([]string{"vendor"}, edgeProtectedTagKeys...)...),
