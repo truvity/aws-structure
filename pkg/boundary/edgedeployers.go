@@ -110,6 +110,41 @@ func scheduleDeletion() policy.Condition {
 	return cond("NumericGreaterThanEquals", "kms:ScheduleKeyDeletionPendingWindowInDays", "30")
 }
 
+// claimedDeny refuses a tag request on a resource that already carries the tag
+// key: the resource belongs to something else, and stamping an installation on
+// it would hand it to an installation's role. A create with tags is not
+// refused, because the new resource has no tag yet. Each key needs a statement
+// of its own: the keys of one Condition are ANDed.
+//
+// With no actions it refuses any request that names tag keys at all (aws:TagKeys
+// is present on a tag or untag, and on a create with tags), in any service.
+func claimedDeny(tag string, actions ...string) policy.Statement {
+	c := []policy.Condition{cond("Null", "aws:ResourceTag/"+tag, "false")}
+	if len(actions) == 0 {
+		actions = star()
+		c = append(c, cond("Null", "aws:TagKeys", "false"))
+	}
+
+	return policy.Statement{
+		Sid: "DenyClaim" + strings.ToUpper(tag[:1]) + tag[1:], Effect: deny, Action: actions, Resource: star(), Condition: c,
+	}
+}
+
+// keyCreatePins are the conditions that keep a created key an ordinary AWS KMS
+// key: made by KMS, not imported, not a multi-Region key.
+func keyCreatePins() []policy.Condition {
+	return []policy.Condition{
+		cond(condStringEquals, "kms:KeyOrigin", "AWS_KMS"),
+		cond("Bool", "kms:MultiRegion", "false"),
+	}
+}
+
+// scheduleDeletionIfPresent is scheduleDeletion for a statement that holds other
+// actions too.
+func scheduleDeletionIfPresent() policy.Condition {
+	return cond("NumericGreaterThanEqualsIfExists", "kms:ScheduleKeyDeletionPendingWindowInDays", "30")
+}
+
 // edgeInstallationDeployer is the boundary of the role the edge installation
 // stack runs as. It makes three things for an installation, each stamped with
 // the installation tag at creation:
@@ -118,48 +153,65 @@ func scheduleDeletion() policy.Condition {
 //     boundary Names.EdgeInstallation (the one boundary this one delegates),
 //     under the name "<cluster>-<installation>.app-session" (the name is built
 //     from the request tag, so the name and the tag cannot disagree), with no
-//     path. After creation it may change the role's trust and policies and
-//     delete it, and pass it to Pod Identity, only while the role carries an
-//     installation tag; it may not change or remove the role's boundary;
+//     path. After creation it may change the role's trust and delete it, put,
+//     delete, attach and detach its policies only while the role still carries
+//     the edge installation boundary, and pass it to Pod Identity, only while
+//     the role carries an installation tag; it may not change or remove the
+//     role's boundary. The stack uses inline role policies; the deployer has no
+//     iam:CreatePolicy (attaching an existing managed policy is possible, and
+//     capped by the role's own boundary);
 //   - the wrapping key: kms:CreateKey with an installation tag, a P-384
-//     key-agreement key, nothing else; its human alias
+//     key-agreement key made by KMS (not imported, not multi-Region), nothing
+//     else; its human alias
 //     "alias/<vendor>/<customer>/edge/installation/wrapping"; and retiring it,
-//     only with the full 30 day window. It may not use the key (no Sign,
-//     Decrypt or DeriveSharedSecret) and may not cancel a deletion;
+//     only with the full 30 day window. Its key actions are for P-384 keys, so
+//     the signing keys of the vendors stay apart. It may not use the key (no
+//     Sign, Decrypt or DeriveSharedSecret) and may not cancel a deletion;
 //   - the table "<cluster>-<installation>-session": dynamodb:CreateTable with
 //     an installation tag, then its settings. No item action: it cannot read
 //     what the service stores.
 //
 // It also associates the role with the installation's ServiceAccount (the
-// Pod Identity association actions), which needs no tag: the role it may pass
-// is the one it made.
+// Pod Identity association actions), on the clusters named by its own tag
+// "cluster", in its own account. Tag scoping of the associations is left for
+// when the document has room: the role it may pass is the one it made.
+//
+// One deployer serves every installation of its account, and it makes the role
+// of each: it therefore has indirect use of every edge installation in the
+// account (it can put a policy on any installation's role, within that role's
+// own boundary). The boundary limits what it can make, not which installation
+// it can reach.
 //
 // Tags. The value's length (32 at most) and the tag keys of a create or tag
 // request (the five of edgeProtectedTagKeys, case-sensitive) are held by two
 // Denies, DenyLongInstallation and DenyOtherTagKeys, because the document has
 // no room to say it in each Allow; the keys boundary says it in its Allows. The
-// installation tag is written once, with the resource, and the Denies refuse any later tag or untag that names it (in any case) on a resource that
-// already has one, on a role, a key and a table alike. An existing key that has
-// an alias cannot be tagged at all, so a key of another purpose cannot be
-// claimed for an installation by stamping it: a key is tagged at creation,
-// before it has an alias. A key with no alias and no tag is not protected by
-// this boundary; the account's own rule that every key is tagged is.
+// stack must set no tag key beyond the five, default tags included. The
+// installation tag is written once, with the resource, and the Denies refuse
+// any later tag or untag that names it (in any case) on a resource that
+// already has one, on a role, a key and a table alike. A tag request on a
+// resource that already carries a project (or cluster, component or customer)
+// tag is refused, and so is one on a key that has an alias, so a resource of
+// another purpose cannot be claimed for an installation by stamping it. The
+// resource that remains claimable is one with no tag and no alias at all; the
+// account's own rule that every key and table is tagged at creation covers it.
 //
 // DynamoDB may not report a request's tag keys on CreateTable; the tag-key list
 // then does not apply to that call, and the tag value and name still do.
 func (s *Spec) edgeInstallationDeployer() (string, error) {
+	const account = "${aws:PrincipalAccount}"
 	name := s.Names.EdgeInstallationDeployer
 	roleBoundary := cond("ArnLike", condPermissionsBoundary, s.DelegateARNs(name)...)
 	newRole := s.roleARN("*-${aws:RequestTag/installation}.app-session")
 	aRole := s.roleARN("*-edge-*.app-session")
-	aTable := fmt.Sprintf("arn:%s:dynamodb:*:*:table/*-edge-*-session", s.Partition)
-	newTable := fmt.Sprintf("arn:%s:dynamodb:*:*:table/*-${aws:RequestTag/installation}-session", s.Partition)
-	key := fmt.Sprintf("arn:%s:kms:*:*:key/*", s.Partition)
-	aliasWrapping := fmt.Sprintf("arn:%s:kms:*:*:alias/*/*/edge/installation/wrapping", s.Partition)
+	// The account is in the ARN: the resource is in the principal's own account.
+	aTable := fmt.Sprintf("arn:%s:dynamodb:*:%s:table/*-edge-*-session", s.Partition, account)
+	newTable := fmt.Sprintf("arn:%s:dynamodb:*:%s:table/*-${aws:RequestTag/installation}-session", s.Partition, account)
+	key := fmt.Sprintf("arn:%s:kms:*:%s:key/*", s.Partition, account)
+	aliasWrapping := fmt.Sprintf("arn:%s:kms:*:%s:alias/*/*/edge/installation/wrapping", s.Partition, account)
 	own := carriesInstallation(edgeInstallationLike)
-	stampActions := []string{
-		actionCreateRole, "iam:TagRole", "kms:CreateKey", "kms:TagResource", "dynamodb:CreateTable", "dynamodb:TagResource",
-	}
+	p384 := cond(condStringEquals, "kms:KeySpec", "ECC_NIST_P384")
+	cluster := tagCluster
 
 	return marshal(name, []policy.Statement{
 		{
@@ -171,72 +223,77 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 			Condition: requestsInstallation(edgeInstallationLike),
 		},
 		{
-			// Reads and changes of a role the deployer made, found by its name and its tag.
-			// No boundary action and no untag.
+			// Reads, the trust, and deletion of a role the deployer made, found by its
+			// name and its tag. No boundary action, no untag, and no ResourceTag on a
+			// tag action: a create with tags is authorized as iam:TagRole before the role
+			// has a tag.
 			Sid: "AllowManageEdgeRole", Effect: allow,
 			Action: []string{
-				"iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
-				"iam:ListRoleTags", "iam:ListInstanceProfilesForRole", "iam:UpdateAssumeRolePolicy", "iam:UpdateRole",
-				"iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRole",
+				"iam:GetRole*", "iam:ListRole*", "iam:ListAttachedRolePolicies", "iam:UpdateAssumeRolePolicy", "iam:UpdateRole", "iam:DeleteRole",
 			},
 			Resource: []string{aRole}, Condition: []policy.Condition{own},
 		},
 		{
-			Sid: "AllowPassEdgeRole", Effect: allow, Action: []string{"iam:PassRole"}, Resource: []string{aRole},
-			Condition: []policy.Condition{own, cond(condStringEquals, "iam:PassedToService", "pods.eks.amazonaws.com")},
+			// A role's policies, only while the role still carries the edge installation
+			// boundary: a role that lost it (or never had it) cannot be given a policy.
+			Sid: "AllowEdgeRolePolicies", Effect: allow,
+			Action: []string{
+				"iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+			},
+			Resource: []string{aRole}, Condition: []policy.Condition{own, roleBoundary},
 		},
 		{
+			Sid: "AllowPassEdgeRole", Effect: allow, Action: []string{"iam:PassRole"}, Resource: []string{aRole},
+			Condition: []policy.Condition{own, cond("StringEqualsIfExists", "iam:PassedToService", "pods.eks.amazonaws.com")},
+		},
+		{
+			// The clusters named by the role's own "cluster" tag, in its own account.
 			Sid: "AllowPodIdentityAssociations", Effect: allow,
-			Action: []string{
-				"eks:CreatePodIdentityAssociation", "eks:DeletePodIdentityAssociation", "eks:DescribePodIdentityAssociation",
-				"eks:UpdatePodIdentityAssociation", "eks:ListPodIdentityAssociations",
-			},
+			// Create, Delete, Describe, Update and List of the associations.
+			Action: []string{"eks:*PodIdentityAssociation*"},
 			Resource: []string{
-				fmt.Sprintf("arn:%s:eks:*:*:cluster/*", s.Partition),
-				fmt.Sprintf("arn:%s:eks:*:*:podidentityassociation/*/*", s.Partition),
+				fmt.Sprintf("arn:%s:eks:*:%s:cluster/%s", s.Partition, account, cluster),
+				fmt.Sprintf("arn:%s:eks:*:%s:podidentityassociation/%s/*", s.Partition, account, cluster),
 			},
 		},
 		{
 			// The wrapping key is an ECC P-384 key-agreement key: the service
 			// agrees a key with it and never signs.
 			Sid: "AllowCreateEdgeWrappingKey", Effect: allow, Action: []string{"kms:CreateKey"}, Resource: star(),
-			Condition: append([]policy.Condition{
-				cond(condStringEquals, "kms:KeySpec", "ECC_NIST_P384"),
+			Condition: append(append([]policy.Condition{
+				p384,
 				cond(condStringEquals, "kms:KeyUsage", "KEY_AGREEMENT"),
-			}, requestsInstallation(edgeInstallationLike)...),
+			}, keyCreatePins()...), requestsInstallation(edgeInstallationLike)...),
 		},
 		{
-			Sid: "AllowTagEdgeKeyAtCreate", Effect: allow, Action: []string{"kms:TagResource"}, Resource: star(),
-			Condition: append([]policy.Condition{ownAccount()}, requestsInstallation(edgeInstallationLike)...),
+			// No KeySpec here: a create with tags is authorized as this action too.
+			Sid: "AllowTagEdgeKeyAtCreate", Effect: allow, Action: []string{"kms:TagResource"}, Resource: []string{key},
+			Condition: requestsInstallation(edgeInstallationLike),
 		},
 		{
+			// An alias resource has no tags and no key spec: nothing but the account here.
 			Sid: "AllowEdgeWrappingAlias", Effect: allow,
 			Action:   []string{"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"},
-			Resource: []string{aliasWrapping}, Condition: []policy.Condition{ownAccount()},
+			Resource: []string{aliasWrapping},
 		},
 		{
-			// The alias actions also name the key; it must be one the deployer stamped.
-			Sid: "AllowAliasOnEdgeKey", Effect: allow,
-			Action:   []string{"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"},
-			Resource: []string{key}, Condition: []policy.Condition{ownAccount(), own},
-		},
-		{
+			// Aliases (the alias actions also name the key), the key itself and its
+			// retirement: a key the deployer stamped, and a P-384 one. A deletion is
+			// scheduled only with a window of at least 30 days (the window key exists
+			// on that action alone, so IfExists holds the other actions to nothing; a
+			// request that names no window gets KMS's default, 30 days).
 			Sid: "AllowManageEdgeKey", Effect: allow,
 			Action: []string{
-				"kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListResourceTags", "kms:UpdateKeyDescription",
-				"kms:EnableKey", "kms:DisableKey",
+				"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:GetKeyPolicy",
+				"kms:ListResourceTags", "kms:EnableKey", "kms:DisableKey", "kms:ScheduleKeyDeletion",
 			},
-			Resource: []string{key}, Condition: []policy.Condition{ownAccount(), own},
-		},
-		{
-			Sid: "AllowRetireEdgeKey", Effect: allow, Action: []string{"kms:ScheduleKeyDeletion"}, Resource: []string{key},
-			Condition: []policy.Condition{ownAccount(), own, scheduleDeletion()},
+			Resource: []string{key}, Condition: []policy.Condition{own, p384, scheduleDeletionIfPresent()},
 		},
 		{Sid: "AllowListAliases", Effect: allow, Action: []string{"kms:ListAliases"}, Resource: star()},
 		{
 			Sid: "AllowCreateEdgeTable", Effect: allow, Action: []string{"dynamodb:CreateTable", "dynamodb:TagResource"},
 			Resource:  []string{newTable},
-			Condition: append([]policy.Condition{ownAccount()}, requestsInstallation(edgeInstallationLike)...),
+			Condition: requestsInstallation(edgeInstallationLike),
 		},
 		{
 			// Settings and tags of a table, no item action.
@@ -245,21 +302,25 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 				"dynamodb:Describe*", "dynamodb:ListTagsOfResource", "dynamodb:GetResourcePolicy", "dynamodb:UpdateTable",
 				"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive", "dynamodb:DeleteTable",
 			},
-			Resource: []string{aTable}, Condition: []policy.Condition{ownAccount(), own},
+			Resource: []string{aTable}, Condition: []policy.Condition{own},
 		},
 		{
 			// The tag value's length and the tag keys of a create or tag request, said
 			// once here: the document has no room to say them in every Allow. A tag key
 			// outside the five is refused case-sensitively, so Installation is refused.
-			Sid: "DenyLongInstallation", Effect: deny, Action: stampActions, Resource: star(),
+			Sid: "DenyLongInstallation", Effect: deny, Action: star(), Resource: star(),
 			Condition: []policy.Condition{cond("StringLike", "aws:RequestTag/installation", installationTooLong())},
 		},
 		{
-			Sid: "DenyOtherTagKeys", Effect: deny, Action: stampActions, Resource: star(),
+			Sid: "DenyOtherTagKeys", Effect: deny, Action: star(), Resource: star(),
 			Condition: []policy.Condition{cond("ForAnyValue:StringNotEquals", "aws:TagKeys", edgeProtectedTagKeys...)},
 		},
-		retagInstallationDeny("DenyRetagInstallation", "iam:TagRole", "kms:TagResource", "dynamodb:TagResource"),
+		retagInstallationDeny("DenyRetagInstallation", "*"),
 		untagInstallationDeny("DenyUntagInstallation", "iam:UntagRole", "kms:UntagResource", "dynamodb:UntagResource"),
+		claimedDeny("project"),
+		claimedDeny("cluster"),
+		claimedDeny("component"),
+		claimedDeny("customer"),
 		{
 			// A key that has any alias is another purpose's key: refuse stamping it.
 			Sid: "DenyTagAliasedKey", Effect: deny, Action: []string{"kms:TagResource"}, Resource: star(),
@@ -274,14 +335,14 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 			Sid: "DenySessionTagsOnProtectedKeys", Effect: deny, Action: []string{"sts:TagSession"}, Resource: star(),
 			Condition: []policy.Condition{cond("ForAnyValue:StringEqualsIgnoreCase", "aws:TagKeys", edgeProtectedTagKeys...)},
 		},
+		// Stated outright, as the edge installation boundary states DenyIAM: no Allow
+		// reaches a boundary policy, and none may be added to: the policy edits on the
+		// boundary policies (every policy named with the estate's prefix), the boundary of a
+		// role on any role.
+		s.denyBoundaryEdit(),
 		{
-			// Stated outright, as the edge installation boundary states DenyIAM: no
-			// Allow reaches a boundary or a policy, and none may be added to.
 			Sid: "DenyBoundaryChange", Effect: deny, Resource: star(),
-			Action: []string{
-				"iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:CreatePolicyVersion",
-				"iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion",
-			},
+			Action: []string{"iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary"},
 		},
 	})
 }
@@ -298,41 +359,50 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 //
 // It allows, for the vendor "<v>":
 //
-//   - kms:CreateKey for an ECC P-256 signing key, only with an installation
+//   - kms:CreateKey for an ECC P-256 signing key made by KMS (not imported, not
+//     multi-Region, no lockout-check bypass), only with an installation
 //     tag of the shape "<v>-edge-<customer>" (at most 32 characters) and no
 //     tag key but the five of the installation boundary, matched case
 //     sensitively (so no key can carry "installation" and "Installation");
 //   - kms:TagResource only with the same request tag. IAM cannot tell the tag
 //     call a CreateKey with tags makes from a later one, so the Denies below
 //     do: a key that has an installation tag is never re-tagged or untagged,
-//     and a key with an alias outside the vendor's own session aliases is never
-//     tagged or aliased;
+//     a key that already has a project, cluster, component or customer tag is
+//     never tagged, and a key with an alias outside the vendor's own session
+//     aliases is never tagged or aliased;
 //   - kms:CreateAlias, UpdateAlias and DeleteAlias only on
 //     "alias/<v>/<customer>/edge/session/...", never the installation's own
-//     wrapping alias ("alias/<v>/<customer>/edge/installation/wrapping");
-//   - reads, DisableKey and EnableKey on keys that carry the vendor's
+//     wrapping alias ("alias/<v>/<customer>/edge/installation/wrapping"), and
+//     only onto a P-256 key that carries the vendor's installation tag. The alias
+//     and the key are two statements: an alias has no tag and no key spec;
+//   - reads, DisableKey and EnableKey on P-256 keys that carry the vendor's
 //     installation tag, and kms:ScheduleKeyDeletion on them only with the full
 //     30 day window. Never kms:CancelKeyDeletion.
+//
+// No KeySpec pin is on the tag Allow: a create with tags is authorized as
+// kms:TagResource, and the Denies that look at a resource's existing tags do
+// not fire then, because the new key has none.
 //
 // The Denies compare tag keys without regard to case, because IAM does; the
 // Allows compare them case-sensitively, so the two cannot disagree on the
 // spelling of a key.
 //
-// The vendor tag must be non-empty, must not contain "-edge-" or "/" (a vendor
+// The vendor tag must be non-empty, must not contain "-edge" or "/" (a vendor
 // named "a" would otherwise reach the installations of a vendor named
-// "a-edge-b", and the alias of "a/b"), and the principal must have it, or no
+// "a-edge", and the alias of "a/b"), and the principal must have it, or no
 // statement allows anything.
 //
 // What the boundary leaves to others, and says so: a key that has no alias and
-// no installation tag (not one of the vendor's) can be claimed by a tag and an
-// alias of the vendor's own space, because the tag call of a create cannot be
-// told from the same call on such a key. The account's rule that every key is
-// tagged at creation closes it.
+// no tag at all can be claimed by a tag, because the tag call of a create
+// cannot be told from the same call on such a key. A key that already carries a
+// project, cluster, component, customer or installation tag, or any alias
+// outside the vendor's session aliases, cannot be claimed. The account's rule
+// that every key is tagged at creation closes the rest.
 func (s *Spec) edgeKeys() (string, error) {
 	vendorLike := tagVendor + "-edge-?*"
 	vendor := []policy.Condition{
 		cond("StringLike", "aws:PrincipalTag/vendor", "?*"),
-		cond(condStringNotLike, "aws:PrincipalTag/vendor", "*-edge-*", "*/*"),
+		cond(condStringNotLike, "aws:PrincipalTag/vendor", "*-edge*", "*/*"),
 	}
 	withVendor := func(c ...policy.Condition) []policy.Condition {
 		return append(append([]policy.Condition{}, vendor...), c...)
@@ -340,42 +410,61 @@ func (s *Spec) edgeKeys() (string, error) {
 	key := fmt.Sprintf("arn:%s:kms:*:*:key/*", s.Partition)
 	alias := fmt.Sprintf("arn:%s:kms:*:*:alias/%s/*/edge/session/*", s.Partition, tagVendor)
 	own := carriesInstallation(vendorLike)
+	p256 := cond(condStringEquals, "kms:KeySpec", "ECC_NIST_P256")
 	notSessionAlias := cond("ForAnyValue:StringNotLike", "kms:ResourceAliases", "alias/"+tagVendor+"/*/edge/session/*")
 
 	return marshal(s.Names.EdgeKeys, []policy.Statement{
 		{
 			Sid: "AllowCreateEdgeSigningKey", Effect: allow, Action: []string{"kms:CreateKey"}, Resource: star(),
-			Condition: withVendor(append([]policy.Condition{
-				cond(condStringEquals, "kms:KeySpec", "ECC_NIST_P256"),
+			Condition: withVendor(append(append([]policy.Condition{
+				p256,
 				cond(condStringEquals, "kms:KeyUsage", "SIGN_VERIFY"),
-			}, stampsInstallation(vendorLike)...)...),
+			}, keyCreatePins()...), stampsInstallation(vendorLike)...)...),
 		},
 		{
+			// No KeySpec here: a create with tags is authorized as this action too.
 			Sid: "AllowTagEdgeKeyAtCreate", Effect: allow, Action: []string{"kms:TagResource"}, Resource: star(),
 			Condition: withVendor(append([]policy.Condition{ownAccount()}, stampsInstallation(vendorLike)...)...),
 		},
 		{
+			// An alias resource has no tags and no key spec: the account and the vendor
+			// guard only. The key it points at is the next statement; the two must not
+			// share one, or the key's conditions would be read on the alias and refuse it.
 			Sid: "AllowEdgeSessionAliases", Effect: allow,
 			Action:   []string{"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"},
-			Resource: []string{alias, key}, Condition: withVendor(ownAccount()),
+			Resource: []string{alias}, Condition: withVendor(ownAccount()),
+		},
+		{
+			// The key of an alias action: one the vendor stamped, and a P-256 one.
+			Sid: "AllowAliasOnEdgeSigningKey", Effect: allow,
+			Action:   []string{"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"},
+			Resource: []string{key}, Condition: withVendor(ownAccount(), own, p256),
 		},
 		{
 			Sid: "AllowManageEdgeSigningKeys", Effect: allow,
 			Action:   []string{"kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListResourceTags", "kms:EnableKey", "kms:DisableKey"},
-			Resource: []string{key}, Condition: withVendor(ownAccount(), own),
+			Resource: []string{key}, Condition: withVendor(ownAccount(), own, p256),
 		},
 		{
 			Sid: "AllowRetireEdgeSigningKeys", Effect: allow, Action: []string{"kms:ScheduleKeyDeletion"}, Resource: []string{key},
-			Condition: withVendor(ownAccount(), own, scheduleDeletion()),
+			Condition: withVendor(ownAccount(), own, p256, scheduleDeletion()),
 		},
 		{Sid: "AllowListAliases", Effect: allow, Action: []string{"kms:ListAliases"}, Resource: star()},
 		retagInstallationDeny("DenyRetagInstallation", "kms:TagResource"),
 		untagInstallationDeny("DenyUntagInstallation", "kms:UntagResource"),
+		claimedDeny("project", "kms:TagResource"),
+		claimedDeny("cluster", "kms:TagResource"),
+		claimedDeny("component", "kms:TagResource"),
+		claimedDeny("customer", "kms:TagResource"),
 		{
 			// A key already aliased outside the vendor's session aliases is not the
 			// vendor's to tag or to alias. A key with no alias has none to be outside.
-			Sid: "DenyTagOrAliasOutsideSessionAliases", Effect: deny, Action: []string{"kms:TagResource", "kms:CreateAlias"},
+			Sid: "DenyTagOrAliasOutsideSessionAliases", Effect: deny, Action: []string{"kms:TagResource", "kms:CreateAlias", "kms:UpdateAlias"},
 			Resource: star(), Condition: []policy.Condition{notSessionAlias},
+		},
+		{
+			Sid: "DenyKeyLockoutBypass", Effect: deny, Action: []string{"kms:CreateKey"}, Resource: star(),
+			Condition: []policy.Condition{cond("Bool", "kms:BypassPolicyLockoutSafetyCheck", "true")},
 		},
 		{Sid: "DenyCancelKeyDeletion", Effect: deny, Action: []string{"kms:CancelKeyDeletion"}, Resource: star()},
 		{Sid: "DenyIAM", Effect: deny, Action: []string{"iam:*"}, Resource: star()},

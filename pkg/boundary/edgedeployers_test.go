@@ -222,11 +222,11 @@ func TestEdgeInstallationDeployerRequests(t *testing.T) {
 	newKey := func(extra ...any) request {
 		return call("kms:CreateKey", "*", append([]any{
 			"aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys,
-			"kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT",
+			"kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT", "kms:KeyOrigin", "AWS_KMS", "kms:MultiRegion", "false",
 		}, extra...)...)
 	}
 	ownKey := func(action string, extra ...any) request {
-		return call(action, keyARN, append([]any{"aws:ResourceTag/installation", instAcme}, extra...)...)
+		return call(action, keyARN, append([]any{"aws:ResourceTag/installation", instAcme, "kms:KeySpec", "ECC_NIST_P384"}, extra...)...)
 	}
 	newTable := func(extra ...any) request {
 		return call("dynamodb:CreateTable", tableAcme, append([]any{
@@ -260,50 +260,76 @@ func TestEdgeInstallationDeployerRequests(t *testing.T) {
 
 		// A role it made: trust, policies, delete, pass; not the boundary, not the tag.
 		{"update the trust of its role", existingRole("iam:UpdateAssumeRolePolicy"), true, "AllowManageEdgeRole"},
-		{"put a policy on its role", existingRole("iam:PutRolePolicy"), true, "AllowManageEdgeRole"},
+		{"put a policy on its role", existingRole("iam:PutRolePolicy", "iam:PermissionsBoundary", boundaryARN), true, "AllowEdgeRolePolicies"},
+		{"attach a policy to its role", existingRole("iam:AttachRolePolicy", "iam:PermissionsBoundary", boundaryARN), true, "AllowEdgeRolePolicies"},
+		{"put a policy on a role that has no boundary", existingRole("iam:PutRolePolicy"), false, ""},
+		{"put a policy on a role under another boundary", existingRole("iam:PutRolePolicy", "iam:PermissionsBoundary", "arn:part:iam::acct:policy/bound@default"), false, ""},
+		{"delete a policy of a role under another boundary", existingRole("iam:DeleteRolePolicy", "iam:PermissionsBoundary", "arn:part:iam::acct:policy/bound@default"), false, ""},
+		{"read its role", existingRole("iam:GetRolePolicy"), true, "AllowManageEdgeRole"},
 		{"delete its role", existingRole("iam:DeleteRole"), true, "AllowManageEdgeRole"},
 		{"change another role", call("iam:UpdateAssumeRolePolicy", "arn:part:iam::acct:role/devel-other.app-session"), false, ""},
-		{"change an untagged role of the same name", existingRole("iam:PutRolePolicy").without("aws:ResourceTag/installation"), false, ""},
+		{"change an untagged role of the same name", existingRole("iam:PutRolePolicy", "iam:PermissionsBoundary", boundaryARN).without("aws:ResourceTag/installation"), false, ""},
 		{"change the boundary of its role", existingRole("iam:PutRolePermissionsBoundary", "iam:PermissionsBoundary", boundaryARN), false, "DenyBoundaryChange"},
 		{"remove the boundary of its role", existingRole("iam:DeleteRolePermissionsBoundary"), false, "DenyBoundaryChange"},
 		{"rewrite the installation tag of its role", existingRole("iam:TagRole", "aws:RequestTag/installation", "acme-edge-other", "aws:TagKeys", []string{"installation"}), false, "DenyRetagInstallation"},
 		{"rewrite the tag in another case", existingRole("iam:TagRole", "aws:RequestTag/Installation", "acme-edge-other", "aws:TagKeys", []string{"Installation"}), false, ""},
-		{"untag its role", existingRole("iam:UntagRole", "aws:TagKeys", []string{"installation"}), false, "DenyUntagInstallation"},
+		{"untag its role", existingRole("iam:UntagRole", "aws:TagKeys", []string{"installation"}), false, ""}, // the retag Deny, which is on every action, also reads an untag
 		{"untag another key of its role", existingRole("iam:UntagRole", "aws:TagKeys", []string{"component"}), false, ""},
-		{"edit a boundary policy", call("iam:CreatePolicyVersion", boundaryARN), false, "DenyBoundaryChange"},
+		{"edit a boundary policy", call("iam:CreatePolicyVersion", "arn:part:iam::acct:policy/bound@tech-default"), false, "DenyBoundaryPolicyEdit"},
+		{"set a default version of a boundary policy", call("iam:SetDefaultPolicyVersion", boundaryARN), false, "DenyBoundaryPolicyEdit"},
 		{"create a policy", call("iam:CreatePolicy", "arn:part:iam::acct:policy/x"), false, ""},
 		{"create a user", call("iam:CreateUser", "arn:part:iam::acct:user/x"), false, ""},
 
 		// Pod Identity: the role it made, to the service, and the association calls.
 		{"pass its role to Pod Identity", existingRole("iam:PassRole", "iam:PassedToService", "pods.eks.amazonaws.com"), true, "AllowPassEdgeRole"},
 		{"pass its role to another service", existingRole("iam:PassRole", "iam:PassedToService", "lambda.amazonaws.com"), false, ""},
-		{"pass its role with no service named", existingRole("iam:PassRole"), false, ""},
+		{"pass its role with no service key in the request (IfExists)", existingRole("iam:PassRole"), true, "AllowPassEdgeRole"},
 		{"pass another role", call("iam:PassRole", "arn:part:iam::acct:role/devel-other.app-session", "iam:PassedToService", "pods.eks.amazonaws.com"), false, ""},
-		{"associate a pod identity", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/devel"), true, "AllowPodIdentityAssociations"},
-		{"tag a cluster", call("eks:TagResource", "arn:part:eks:eu-central-1:acct:cluster/devel"), false, ""},
+		{"associate a pod identity", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/devel", "aws:PrincipalTag/cluster", "devel"), true, "AllowPodIdentityAssociations"},
+		{"delete an association of its cluster", call("eks:DeletePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:podidentityassociation/devel/a-1", "aws:PrincipalTag/cluster", "devel"), true, "AllowPodIdentityAssociations"},
+		{"associate on another cluster", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/prod", "aws:PrincipalTag/cluster", "devel"), false, ""},
+		{"associate on a cluster of another account", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:other:cluster/devel", "aws:PrincipalTag/cluster", "devel"), false, ""},
+		{"associate with no cluster tag", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/devel"), false, ""},
+		{"tag a cluster", call("eks:TagResource", "arn:part:eks:eu-central-1:acct:cluster/devel", "aws:PrincipalTag/cluster", "devel"), false, ""},
 
 		// The wrapping key: a P-384 key-agreement key, tagged at creation, aliased, never used.
 		{"create the wrapping key", newKey(), true, "AllowCreateEdgeWrappingKey"},
 		{"create a signing key", newKey("kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY"), false, ""},
 		{"create a symmetric key", newKey("kms:KeySpec", "SYMMETRIC_DEFAULT", "kms:KeyUsage", "ENCRYPT_DECRYPT"), false, ""},
+		{"create an imported key", newKey("kms:KeyOrigin", "EXTERNAL"), false, ""},
+		{"create a multi-Region key", newKey("kms:MultiRegion", "true"), false, ""},
+		{"create a key with no origin in the request", newKey().without("kms:KeyOrigin"), false, ""},
 		{"create an untagged key", newKey().without("aws:RequestTag/installation").without("aws:TagKeys"), false, ""},
 		{"create a key of another shape", newKey("aws:RequestTag/installation", "acme"), false, ""},
 		{"tag the key at creation", call("kms:TagResource", keyARN, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys), true, "AllowTagEdgeKeyAtCreate"},
+		{"tag a key of another account", call("kms:TagResource", "arn:part:kms:eu-central-1:other:key/k1", "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys), false, ""},
+		{"tag a key that has a project tag", call("kms:TagResource", keyARN, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/project", "x"), false, "DenyClaimProject"},
+		{"tag a key that has a cluster tag", call("kms:TagResource", keyARN, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/cluster", "x"), false, "DenyClaimCluster"},
+		{"tag a key that has a component tag", call("kms:TagResource", keyARN, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/component", "x"), false, "DenyClaimComponent"},
+		{"tag a key that has a customer tag", call("kms:TagResource", keyARN, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/customer", "x"), false, "DenyClaimCustomer"},
+		{"tag a role that has a project tag", existingRole("iam:TagRole", "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/project", "x").without("aws:ResourceTag/installation"), false, "DenyClaimProject"},
+		{"tag a table that has a project tag", call("dynamodb:TagResource", tableAcme, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/project", "x"), false, "DenyClaimProject"},
+		{"tag a table that has a component tag", call("dynamodb:TagResource", tableAcme, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "aws:ResourceTag/component", "x"), false, "DenyClaimComponent"},
 		{"tag an aliased key", call("kms:TagResource", keyARN, "aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys, "kms:ResourceAliases", "alias/custody/x"), false, "DenyTagAliasedKey"},
 		{"rewrite the tag of a key", ownKey("kms:TagResource", "aws:RequestTag/installation", "acme-edge-other", "aws:TagKeys", []string{"installation"}), false, "DenyRetagInstallation"},
 		{"change another tag of a key", ownKey("kms:TagResource", "aws:TagKeys", []string{"component"}), false, ""},
-		{"untag a key", ownKey("kms:UntagResource", "aws:TagKeys", []string{"installation"}), false, "DenyUntagInstallation"},
+		{"untag a key", ownKey("kms:UntagResource", "aws:TagKeys", []string{"installation"}), false, ""},
 		{"alias the wrapping key", call("kms:CreateAlias", "arn:part:kms:eu-central-1:acct:alias/acme/shop/edge/installation/wrapping"), true, "AllowEdgeWrappingAlias"},
-		{"alias a tagged key", ownKey("kms:CreateAlias"), true, "AllowAliasOnEdgeKey"},
+		{"alias a tagged key", ownKey("kms:CreateAlias"), true, "AllowManageEdgeKey"},
+		{"alias a tagged P-256 key", ownKey("kms:CreateAlias", "kms:KeySpec", "ECC_NIST_P256"), false, ""},
 		{"alias an untagged key", call("kms:CreateAlias", keyARN), false, ""},
 		{"alias a session key", call("kms:CreateAlias", "arn:part:kms:eu-central-1:acct:alias/acme/shop/edge/session/site/a"), false, ""},
 		{"alias another purpose", call("kms:CreateAlias", "arn:part:kms:eu-central-1:acct:alias/shared/internal/x"), false, ""},
 		{"describe its key", ownKey("kms:DescribeKey"), true, "AllowManageEdgeKey"},
+		{"describe a P-256 key it did not make", ownKey("kms:DescribeKey", "kms:KeySpec", "ECC_NIST_P256"), false, ""},
 		{"describe another key", call("kms:DescribeKey", keyARN), false, ""},
 		{"disable its key", ownKey("kms:DisableKey"), true, "AllowManageEdgeKey"},
-		{"schedule deletion in 30 days", ownKey("kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), true, "AllowRetireEdgeKey"},
+		{"schedule deletion in 30 days", ownKey("kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), true, "AllowManageEdgeKey"},
+		{"schedule deletion in a window of 90 days (at least 30)", ownKey("kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletionPendingWindowInDays", "90"), true, "AllowManageEdgeKey"},
+		{"schedule deletion with no window in the request (KMS's default is 30)", ownKey("kms:ScheduleKeyDeletion"), true, "AllowManageEdgeKey"},
+		{"schedule deletion of a P-256 key", ownKey("kms:ScheduleKeyDeletion", "kms:KeySpec", "ECC_NIST_P256", "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), false, ""},
 		{"schedule deletion in 7 days", ownKey("kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletionPendingWindowInDays", "7"), false, ""},
-		{"schedule deletion of an untagged key", call("kms:ScheduleKeyDeletion", keyARN, "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), false, ""},
+		{"schedule deletion of an untagged key", call("kms:ScheduleKeyDeletion", keyARN, "kms:KeySpec", "ECC_NIST_P384", "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), false, ""},
 		{"cancel a deletion", ownKey("kms:CancelKeyDeletion"), false, ""},
 		{"sign", ownKey("kms:Sign"), false, ""},
 		{"derive a secret", ownKey("kms:DeriveSharedSecret"), false, ""},
@@ -340,14 +366,14 @@ func TestEdgeKeysRequests(t *testing.T) {
 	newKey := func(extra ...any) request {
 		return vendor(call("kms:CreateKey", "*", append([]any{
 			"aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys,
-			"kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY",
+			"kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY", "kms:KeyOrigin", "AWS_KMS", "kms:MultiRegion", "false",
 		}, extra...)...))
 	}
 	tagAtCreate := func(extra ...any) request {
 		return vendor(call("kms:TagResource", keyARN, append([]any{"aws:RequestTag/installation", instAcme, "aws:TagKeys", fiveTagKeys}, extra...)...))
 	}
 	ownKey := func(action string, extra ...any) request {
-		return vendor(call(action, keyARN, append([]any{"aws:ResourceTag/installation", instAcme}, extra...)...))
+		return vendor(call(action, keyARN, append([]any{"aws:ResourceTag/installation", instAcme, "kms:KeySpec", "ECC_NIST_P256"}, extra...)...))
 	}
 	alias := func(action, name string, extra ...any) request {
 		return vendor(call(action, "arn:part:kms:eu-central-1:acct:alias/"+name, extra...))
@@ -356,6 +382,10 @@ func TestEdgeKeysRequests(t *testing.T) {
 	runChecks(t, doc, []check{
 		// The key-management cases of the vendor's statement.
 		{"1 create a signing key", newKey(), true, "AllowCreateEdgeSigningKey"},
+		{"2 create an imported key", newKey("kms:KeyOrigin", "EXTERNAL"), false, ""},
+		{"2 create a multi-Region key", newKey("kms:MultiRegion", "true"), false, ""},
+		{"2 create a key that bypasses the lockout check", newKey("kms:BypassPolicyLockoutSafetyCheck", "true"), false, "DenyKeyLockoutBypass"},
+		{"2 create a key that does not", newKey("kms:BypassPolicyLockoutSafetyCheck", "false"), true, "AllowCreateEdgeSigningKey"},
 		{"2 create a key-agreement key", newKey("kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT"), false, ""},
 		{"2 create a symmetric key", newKey("kms:KeySpec", "SYMMETRIC_DEFAULT", "kms:KeyUsage", "ENCRYPT_DECRYPT"), false, ""},
 		{"2 create a P-256 encryption-usage key", newKey("kms:KeyUsage", "KEY_AGREEMENT"), false, ""},
@@ -371,11 +401,17 @@ func TestEdgeKeysRequests(t *testing.T) {
 		{"6b tag a key aliased outside the vendor's session aliases", tagAtCreate("kms:ResourceAliases", "alias/other/x/edge/session/y"), false, "DenyTagOrAliasOutsideSessionAliases"},
 		{"6b tag a key aliased as the wrapping key", tagAtCreate("kms:ResourceAliases", "alias/acme/shop/edge/installation/wrapping"), false, "DenyTagOrAliasOutsideSessionAliases"},
 		{"6b tag a key with a session alias and a foreign one", tagAtCreate("kms:ResourceAliases", []string{"alias/acme/shop/edge/session/s/a", "alias/custody/x"}), false, "DenyTagOrAliasOutsideSessionAliases"},
+		// A key that already carries a project, cluster, component or customer tag is
+		// claimed by something else: refused (the tag call of a create has no such tag).
+		{"6d tag a key that has a project tag", tagAtCreate("aws:ResourceTag/project", "x"), false, "DenyClaimProject"},
+		{"6d tag a key that has a cluster tag", tagAtCreate("aws:ResourceTag/cluster", "x"), false, "DenyClaimCluster"},
+		{"6d tag a key that has a component tag", tagAtCreate("aws:ResourceTag/component", "x"), false, "DenyClaimComponent"},
+		{"6d tag a key that has a customer tag", tagAtCreate("aws:ResourceTag/customer", "x"), false, "DenyClaimCustomer"},
 		// The residual the boundary cannot close: an existing key with no alias and
-		// no tag looks like a key just created. The account's rule that every key is
-		// tagged at creation closes it; if this ever turns false, the document got
-		// narrower and the notes in edgeKeys and in the reference must change.
-		{"6c tag an untagged key with no alias (residual)", tagAtCreate(), true, "AllowTagEdgeKeyAtCreate"},
+		// no tag at all looks like a key just created. The account's rule that every
+		// key is tagged at creation closes it; if this ever turns false, the document
+		// got narrower and the notes in edgeKeys and in the reference must change.
+		{"6c tag an untagged key with no alias and no tag (residual)", tagAtCreate(), true, "AllowTagEdgeKeyAtCreate"},
 		{"7 tag another key of a tagged key", ownKey("kms:TagResource", "aws:TagKeys", []string{"component"}), false, ""},
 		{"8 rewrite the tag", ownKey("kms:TagResource", "aws:RequestTag/installation", "acme-edge-other", "aws:TagKeys", []string{"installation"}), false, "DenyRetagInstallation"},
 		{"8b rewrite the tag in another case", ownKey("kms:TagResource", "aws:TagKeys", []string{"Installation"}), false, "DenyRetagInstallation"},
@@ -384,20 +420,30 @@ func TestEdgeKeysRequests(t *testing.T) {
 		{"9c untag another tag", ownKey("kms:UntagResource", "aws:TagKeys", []string{"component"}), false, ""},
 		{"10 schedule deletion in 7 days", ownKey("kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletionPendingWindowInDays", "7"), false, ""},
 		{"11 schedule deletion in 30 days", ownKey("kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), true, "AllowRetireEdgeSigningKeys"},
-		{"11 schedule deletion of another vendor's key", vendor(call("kms:ScheduleKeyDeletion", keyARN, "aws:ResourceTag/installation", "other-edge-x",
+		{"11 schedule deletion of another vendor's key", vendor(call("kms:ScheduleKeyDeletion", keyARN, "aws:ResourceTag/installation", "other-edge-x", "kms:KeySpec", "ECC_NIST_P256",
 			"kms:ScheduleKeyDeletionPendingWindowInDays", "30")), false, ""},
-		{"11 schedule deletion of an untagged key", vendor(call("kms:ScheduleKeyDeletion", keyARN, "kms:ScheduleKeyDeletionPendingWindowInDays", "30")), false, ""},
+		{"11 schedule deletion of an untagged key", vendor(call("kms:ScheduleKeyDeletion", keyARN, "kms:KeySpec", "ECC_NIST_P256", "kms:ScheduleKeyDeletionPendingWindowInDays", "30")), false, ""},
 		{"12 alias a session key", alias("kms:CreateAlias", "acme/shop/edge/session/site/identity-header-a"), true, "AllowEdgeSessionAliases"},
+		{"12 the alias statement reads no tag of the alias", alias("kms:CreateAlias", "acme/shop/edge/session/site/identity-header-a").with("aws:ResourceTag/installation", "x"), true, "AllowEdgeSessionAliases"},
+		{"12 the key of an alias: tagged, P-256", ownKey("kms:CreateAlias"), true, "AllowAliasOnEdgeSigningKey"},
+		{"12 the key of an alias: untagged", vendor(call("kms:CreateAlias", keyARN, "kms:KeySpec", "ECC_NIST_P256")), false, ""},
+		{"12 the key of an alias: P-384", ownKey("kms:CreateAlias", "kms:KeySpec", "ECC_NIST_P384"), false, ""},
+		{"12 the key of an alias: another vendor's", vendor(call("kms:UpdateAlias", keyARN, "aws:ResourceTag/installation", "other-edge-x", "kms:KeySpec", "ECC_NIST_P256")), false, ""},
 		{"13 alias the wrapping key", alias("kms:CreateAlias", "acme/shop/edge/installation/wrapping"), false, ""},
 		{"13 repoint the wrapping alias", alias("kms:UpdateAlias", "acme/shop/edge/installation/wrapping"), false, ""},
 		{"13 delete the wrapping alias", alias("kms:DeleteAlias", "acme/shop/edge/installation/wrapping"), false, ""},
 		{"13 alias in another vendor's space", alias("kms:CreateAlias", "other/shop/edge/session/site/a"), false, ""},
 		{"14 disable a tagged key", ownKey("kms:DisableKey"), true, "AllowManageEdgeSigningKeys"},
-		{"14 disable an untagged key", vendor(call("kms:DisableKey", keyARN)), false, ""},
-		{"15 alias a key that has a foreign alias", vendor(call("kms:CreateAlias", keyARN, "kms:ResourceAliases", "alias/custody/x")), false, "DenyTagOrAliasOutsideSessionAliases"},
-		{"15 alias a key that has a session alias", vendor(call("kms:CreateAlias", keyARN, "kms:ResourceAliases", "alias/acme/shop/edge/session/s/a")), true, "AllowEdgeSessionAliases"},
+		{"14 disable an untagged key", vendor(call("kms:DisableKey", keyARN, "kms:KeySpec", "ECC_NIST_P256")), false, ""},
+		{"14 disable a P-384 key of the vendor's installation", ownKey("kms:DisableKey", "kms:KeySpec", "ECC_NIST_P384"), false, ""},
+		{"14 schedule deletion of a P-384 key of the installation", ownKey("kms:ScheduleKeyDeletion", "kms:KeySpec", "ECC_NIST_P384", "kms:ScheduleKeyDeletionPendingWindowInDays", "30"), false, ""},
+		{"15 alias a key that has a foreign alias", ownKey("kms:CreateAlias", "kms:ResourceAliases", "alias/custody/x"), false, "DenyTagOrAliasOutsideSessionAliases"},
+		{"15 alias a key that has a session alias", ownKey("kms:CreateAlias", "kms:ResourceAliases", "alias/acme/shop/edge/session/s/a"), true, "AllowAliasOnEdgeSigningKey"},
+		{"15b repoint a session alias onto a key that has a foreign alias", ownKey("kms:UpdateAlias", "kms:ResourceAliases", "alias/custody/x"), false, "DenyTagOrAliasOutsideSessionAliases"},
+		{"15b repoint a session alias onto a key that has the wrapping alias", ownKey("kms:UpdateAlias", "kms:ResourceAliases", "alias/acme/shop/edge/installation/wrapping"), false, "DenyTagOrAliasOutsideSessionAliases"},
+		{"15b repoint a session alias onto a key with a session alias", ownKey("kms:UpdateAlias", "kms:ResourceAliases", "alias/acme/shop/edge/session/s/a"), true, "AllowAliasOnEdgeSigningKey"},
 		{"describe a tagged key", ownKey("kms:DescribeKey"), true, "AllowManageEdgeSigningKeys"},
-		{"describe another vendor's key", vendor(call("kms:DescribeKey", keyARN, "aws:ResourceTag/installation", "other-edge-x")), false, ""},
+		{"describe another vendor's key", vendor(call("kms:DescribeKey", keyARN, "aws:ResourceTag/installation", "other-edge-x", "kms:KeySpec", "ECC_NIST_P256")), false, ""},
 		{"list aliases", call("kms:ListAliases", "*"), true, "AllowListAliases"},
 
 		// Amendment: no cancelling a deletion; and no use of a key.
@@ -410,6 +456,7 @@ func TestEdgeKeysRequests(t *testing.T) {
 		// The vendor tag: the principal has a clean one, or nothing is allowed.
 		{"no vendor tag", newKey().without("aws:PrincipalTag/vendor"), false, ""},
 		{"empty vendor tag", newKey().with("aws:PrincipalTag/vendor", ""), false, ""},
+		{"vendor tag of a vendor that ends in -edge", newKey().with("aws:PrincipalTag/vendor", "acme-edge"), false, ""},
 		{"vendor tag that names an installation", newKey().with("aws:PrincipalTag/vendor", "acme-edge-shop"), false, ""},
 		{"vendor tag with a slash", newKey().with("aws:PrincipalTag/vendor", "acme/x"), false, ""},
 		{"a second vendor with its own tag", newKey("aws:RequestTag/installation", "other-edge-shop").with("aws:PrincipalTag/vendor", "other"), true, "AllowCreateEdgeSigningKey"},
@@ -476,10 +523,76 @@ func TestEdgeDeployerDeniesAreTheSheetsText(t *testing.T) {
 	// ScheduleKeyDeletion is allowed only with the 30 day window.
 	for _, name := range []string{deployerName, keysName} {
 		for sid, s := range statements(t, ds[name]) {
-			if s.Effect == "Allow" && slices.Contains(asList(s.Action), "kms:ScheduleKeyDeletion") &&
-				s.Condition["NumericGreaterThanEquals"]["kms:ScheduleKeyDeletionPendingWindowInDays"] != "30" {
+			w := s.Condition["NumericGreaterThanEquals"]["kms:ScheduleKeyDeletionPendingWindowInDays"]
+			if w == nil {
+				w = s.Condition["NumericGreaterThanEqualsIfExists"]["kms:ScheduleKeyDeletionPendingWindowInDays"]
+			}
+
+			if s.Effect == "Allow" && slices.Contains(asList(s.Action), "kms:ScheduleKeyDeletion") && w != "30" {
 				t.Errorf("%s: %s does not require the 30 day window: %v", name, sid, s.Condition)
 			}
 		}
+	}
+}
+
+// A create with tags is authorized as a tag request on the new resource. The
+// Denies that refuse tagging a resource that already carries a project, cluster,
+// component, customer or installation tag read the resource's existing tags, and
+// a resource being created has none: CreateKey and its implied TagResource, and
+// CreateTable and its, still pass with those Denies in the document.
+func TestEdgeDeployersCreateWithTagsPassesTheClaimingDenies(t *testing.T) {
+	ds := docs(t, edgeDeployersSpec())
+	tags := []string{"installation", "cluster", "project"}
+
+	runChecks(t, ds[keysName], []check{
+		{"create a signing key with installation, project and cluster", call("kms:CreateKey", "*",
+			"aws:PrincipalTag/vendor", "acme", "aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme,
+			"aws:RequestTag/cluster", "devel", "aws:TagKeys", tags, "kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY",
+			"kms:KeyOrigin", "AWS_KMS", "kms:MultiRegion", "false"), true, "AllowCreateEdgeSigningKey"},
+		{"the implied tag request of that create", call("kms:TagResource", keyARN,
+			"aws:PrincipalTag/vendor", "acme", "aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme,
+			"aws:RequestTag/cluster", "devel", "aws:TagKeys", tags), true, "AllowTagEdgeKeyAtCreate"},
+	})
+
+	runChecks(t, ds[deployerName], []check{
+		{"create the wrapping key with installation, project and cluster", call("kms:CreateKey", "*",
+			"aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme, "aws:RequestTag/cluster", "devel",
+			"aws:TagKeys", tags, "kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT",
+			"kms:KeyOrigin", "AWS_KMS", "kms:MultiRegion", "false"), true, "AllowCreateEdgeWrappingKey"},
+		{"the implied tag request of that create", call("kms:TagResource", keyARN,
+			"aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme, "aws:RequestTag/cluster", "devel",
+			"aws:TagKeys", tags), true, "AllowTagEdgeKeyAtCreate"},
+		{"create the table with tags", call("dynamodb:CreateTable", tableAcme,
+			"aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme, "aws:RequestTag/cluster", "devel",
+			"aws:TagKeys", tags), true, "AllowCreateEdgeTable"},
+		{"create the role with tags", call("iam:CreateRole", roleAcme,
+			"aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme, "aws:RequestTag/cluster", "devel",
+			"aws:TagKeys", tags, "iam:PermissionsBoundary", boundaryARN), true, "AllowCreateEdgeRole"},
+		{"the implied tag request of that create", call("iam:TagRole", roleAcme,
+			"aws:RequestTag/installation", instAcme, "aws:RequestTag/project", instAcme, "aws:RequestTag/cluster", "devel",
+			"aws:TagKeys", tags), true, "AllowTagEdgeRoleAtCreate"},
+	})
+}
+
+// The estate names its boundaries "pb@..." under no path (the tests' prefix is
+// "bound@"; only the prefix differs): the delegate the deployer pins, and the
+// prefix its policy-edit Deny covers, are ARNs of exactly that shape, with the
+// partition "aws". The deployer fits with room to spare under those names.
+func TestEdgeDeployersWithTheEstateNames(t *testing.T) {
+	s := edgeDeployersSpec()
+	s.Partition = "p"
+	d := strings.ReplaceAll(docs(t, s)[deployerName], "bound@", "pb@")
+
+	for _, want := range []string{
+		`"iam:PermissionsBoundary":"arn:p:iam::*:policy/pb@tech-edge-installation"`,
+		`"Resource":["arn:p:iam::*:policy/pb@*"]`,
+	} {
+		if !strings.Contains(d, want) {
+			t.Errorf("deployer document lacks %s", want)
+		}
+	}
+
+	if n := len(d); n > maxPolicyChars-100 {
+		t.Errorf("deployer is %d characters, want 100 or more to spare of IAM's %d", n, maxPolicyChars)
 	}
 }

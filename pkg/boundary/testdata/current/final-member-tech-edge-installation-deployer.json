@@ -30,22 +30,34 @@
       "Sid": "AllowManageEdgeRole",
       "Effect": "Allow",
       "Action": [
-        "iam:GetRole",
-        "iam:GetRolePolicy",
-        "iam:ListRolePolicies",
+        "iam:GetRole*",
+        "iam:ListRole*",
         "iam:ListAttachedRolePolicies",
-        "iam:ListRoleTags",
-        "iam:ListInstanceProfilesForRole",
         "iam:UpdateAssumeRolePolicy",
         "iam:UpdateRole",
-        "iam:PutRolePolicy",
-        "iam:DeleteRolePolicy",
-        "iam:AttachRolePolicy",
-        "iam:DetachRolePolicy",
         "iam:DeleteRole"
       ],
       "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
       "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/installation": "?*-edge-?*"
+        }
+      }
+    },
+    {
+      "Sid": "AllowEdgeRolePolicies",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy"
+      ],
+      "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
+      "Condition": {
+        "ArnLike": {
+          "iam:PermissionsBoundary": "arn:part:iam::*:policy/bound@tech-edge-installation"
+        },
         "StringLike": {
           "aws:ResourceTag/installation": "?*-edge-?*"
         }
@@ -57,7 +69,7 @@
       "Action": "iam:PassRole",
       "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
       "Condition": {
-        "StringEquals": {
+        "StringEqualsIfExists": {
           "iam:PassedToService": "pods.eks.amazonaws.com"
         },
         "StringLike": {
@@ -68,16 +80,10 @@
     {
       "Sid": "AllowPodIdentityAssociations",
       "Effect": "Allow",
-      "Action": [
-        "eks:CreatePodIdentityAssociation",
-        "eks:DeletePodIdentityAssociation",
-        "eks:DescribePodIdentityAssociation",
-        "eks:UpdatePodIdentityAssociation",
-        "eks:ListPodIdentityAssociations"
-      ],
+      "Action": "eks:*PodIdentityAssociation*",
       "Resource": [
-        "arn:part:eks:*:*:cluster/*",
-        "arn:part:eks:*:*:podidentityassociation/*/*"
+        "arn:part:eks:*:${aws:PrincipalAccount}:cluster/${aws:PrincipalTag/cluster}",
+        "arn:part:eks:*:${aws:PrincipalAccount}:podidentityassociation/${aws:PrincipalTag/cluster}/*"
       ]
     },
     {
@@ -86,7 +92,11 @@
       "Action": "kms:CreateKey",
       "Resource": "*",
       "Condition": {
+        "Bool": {
+          "kms:MultiRegion": "false"
+        },
         "StringEquals": {
+          "kms:KeyOrigin": "AWS_KMS",
           "kms:KeySpec": "ECC_NIST_P384",
           "kms:KeyUsage": "KEY_AGREEMENT"
         },
@@ -99,11 +109,8 @@
       "Sid": "AllowTagEdgeKeyAtCreate",
       "Effect": "Allow",
       "Action": "kms:TagResource",
-      "Resource": "*",
+      "Resource": "arn:part:kms:*:${aws:PrincipalAccount}:key/*",
       "Condition": {
-        "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
-        },
         "StringLike": {
           "aws:RequestTag/installation": "?*-edge-?*"
         }
@@ -117,63 +124,29 @@
         "kms:UpdateAlias",
         "kms:DeleteAlias"
       ],
-      "Resource": "arn:part:kms:*:*:alias/*/*/edge/installation/wrapping",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
-        }
-      }
-    },
-    {
-      "Sid": "AllowAliasOnEdgeKey",
-      "Effect": "Allow",
-      "Action": [
-        "kms:CreateAlias",
-        "kms:UpdateAlias",
-        "kms:DeleteAlias"
-      ],
-      "Resource": "arn:part:kms:*:*:key/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
-        },
-        "StringLike": {
-          "aws:ResourceTag/installation": "?*-edge-?*"
-        }
-      }
+      "Resource": "arn:part:kms:*:${aws:PrincipalAccount}:alias/*/*/edge/installation/wrapping"
     },
     {
       "Sid": "AllowManageEdgeKey",
       "Effect": "Allow",
       "Action": [
+        "kms:CreateAlias",
+        "kms:UpdateAlias",
+        "kms:DeleteAlias",
         "kms:DescribeKey",
         "kms:GetKeyPolicy",
         "kms:ListResourceTags",
-        "kms:UpdateKeyDescription",
         "kms:EnableKey",
-        "kms:DisableKey"
+        "kms:DisableKey",
+        "kms:ScheduleKeyDeletion"
       ],
-      "Resource": "arn:part:kms:*:*:key/*",
+      "Resource": "arn:part:kms:*:${aws:PrincipalAccount}:key/*",
       "Condition": {
-        "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
-        },
-        "StringLike": {
-          "aws:ResourceTag/installation": "?*-edge-?*"
-        }
-      }
-    },
-    {
-      "Sid": "AllowRetireEdgeKey",
-      "Effect": "Allow",
-      "Action": "kms:ScheduleKeyDeletion",
-      "Resource": "arn:part:kms:*:*:key/*",
-      "Condition": {
-        "NumericGreaterThanEquals": {
+        "NumericGreaterThanEqualsIfExists": {
           "kms:ScheduleKeyDeletionPendingWindowInDays": "30"
         },
         "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+          "kms:KeySpec": "ECC_NIST_P384"
         },
         "StringLike": {
           "aws:ResourceTag/installation": "?*-edge-?*"
@@ -193,11 +166,8 @@
         "dynamodb:CreateTable",
         "dynamodb:TagResource"
       ],
-      "Resource": "arn:part:dynamodb:*:*:table/*-${aws:RequestTag/installation}-session",
+      "Resource": "arn:part:dynamodb:*:${aws:PrincipalAccount}:table/*-${aws:RequestTag/installation}-session",
       "Condition": {
-        "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
-        },
         "StringLike": {
           "aws:RequestTag/installation": "?*-edge-?*"
         }
@@ -215,11 +185,8 @@
         "dynamodb:UpdateTimeToLive",
         "dynamodb:DeleteTable"
       ],
-      "Resource": "arn:part:dynamodb:*:*:table/*-edge-*-session",
+      "Resource": "arn:part:dynamodb:*:${aws:PrincipalAccount}:table/*-edge-*-session",
       "Condition": {
-        "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
-        },
         "StringLike": {
           "aws:ResourceTag/installation": "?*-edge-?*"
         }
@@ -228,14 +195,7 @@
     {
       "Sid": "DenyLongInstallation",
       "Effect": "Deny",
-      "Action": [
-        "iam:CreateRole",
-        "iam:TagRole",
-        "kms:CreateKey",
-        "kms:TagResource",
-        "dynamodb:CreateTable",
-        "dynamodb:TagResource"
-      ],
+      "Action": "*",
       "Resource": "*",
       "Condition": {
         "StringLike": {
@@ -246,14 +206,7 @@
     {
       "Sid": "DenyOtherTagKeys",
       "Effect": "Deny",
-      "Action": [
-        "iam:CreateRole",
-        "iam:TagRole",
-        "kms:CreateKey",
-        "kms:TagResource",
-        "dynamodb:CreateTable",
-        "dynamodb:TagResource"
-      ],
+      "Action": "*",
       "Resource": "*",
       "Condition": {
         "ForAnyValue:StringNotEquals": {
@@ -270,11 +223,7 @@
     {
       "Sid": "DenyRetagInstallation",
       "Effect": "Deny",
-      "Action": [
-        "iam:TagRole",
-        "kms:TagResource",
-        "dynamodb:TagResource"
-      ],
+      "Action": "*",
       "Resource": "*",
       "Condition": {
         "ForAnyValue:StringEqualsIgnoreCase": {
@@ -297,6 +246,54 @@
       "Condition": {
         "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": "installation"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimProject",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/project": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimCluster",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/cluster": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimComponent",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/component": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimCustomer",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/customer": "false",
+          "aws:TagKeys": "false"
         }
       }
     },
@@ -335,15 +332,24 @@
       }
     },
     {
-      "Sid": "DenyBoundaryChange",
+      "Sid": "DenyBoundaryPolicyEdit",
       "Effect": "Deny",
       "Action": [
-        "iam:PutRolePermissionsBoundary",
-        "iam:DeleteRolePermissionsBoundary",
         "iam:CreatePolicyVersion",
         "iam:DeletePolicy",
         "iam:DeletePolicyVersion",
         "iam:SetDefaultPolicyVersion"
+      ],
+      "Resource": [
+        "arn:part:iam::*:policy/bound@*"
+      ]
+    },
+    {
+      "Sid": "DenyBoundaryChange",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary"
       ],
       "Resource": "*"
     }
