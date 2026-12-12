@@ -14,7 +14,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "AllowCreateWorkloadRole",
+      "Sid": "AllowCreateRole",
       "Effect": "Allow",
       "Action": "iam:CreateRole",
       "Resource": [
@@ -65,7 +65,7 @@
       }
     },
     {
-      "Sid": "AllowManageOwnPolicy",
+      "Sid": "AllowOwnPolicy",
       "Effect": "Allow",
       "Action": [
         "iam:CreatePolicy",
@@ -82,7 +82,7 @@
       ]
     },
     {
-      "Sid": "AllowPassOwnRoleToPodIdentity",
+      "Sid": "AllowPassOwnRole",
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": [
@@ -113,7 +113,7 @@
       ]
     },
     {
-      "Sid": "AllowOwnBucketAdmin",
+      "Sid": "AllowBucketAdmin",
       "Effect": "Allow",
       "Action": [
         "s3:CreateBucket",
@@ -124,9 +124,7 @@
         "s3:Get*Configuration",
         "s3:Put*Configuration"
       ],
-      "Resource": [
-        "arn:part:s3:::acme-${aws:PrincipalTag/cluster}-*${aws:PrincipalTag/project}-*"
-      ]
+      "Resource": "arn:part:s3:::acme-${aws:PrincipalTag/cluster}-*${aws:PrincipalTag/project}-*"
     },
     {
       "Sid": "AllowCreateKey",
@@ -216,7 +214,7 @@
       }
     },
     {
-      "Sid": "DenyRetagProjectOrCluster",
+      "Sid": "DenyRetagProject",
       "Effect": "Deny",
       "Action": [
         "iam:TagRole",
@@ -264,7 +262,7 @@
       }
     },
     {
-      "Sid": "DenyUntagProjectOrCluster",
+      "Sid": "DenyUntagOwnTags",
       "Effect": "Deny",
       "Action": "iam:UntagRole",
       "Resource": "*",
@@ -278,16 +276,20 @@
       }
     },
     {
-      "Sid": "DenyKeyRetirement",
+      "Sid": "DenyInstallationTag",
       "Effect": "Deny",
-      "Action": [
-        "kms:ScheduleKeyDeletion",
-        "kms:DisableKey"
-      ],
-      "Resource": "*"
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "installation"
+          ]
+        }
+      }
     },
     {
-      "Sid": "DenyPlatformMintedRoles",
+      "Sid": "DenyMintedRoles",
       "Effect": "Deny",
       "Action": "iam:*",
       "Resource": [
@@ -310,9 +312,11 @@
       ]
     },
     {
-      "Sid": "NoBoundaryDelete",
+      "Sid": "DenyKeyRetireBoundaryDelete",
       "Effect": "Deny",
       "Action": [
+        "kms:ScheduleKeyDeletion",
+        "kms:DisableKey",
         "iam:DeleteRolePermissionsBoundary",
         "iam:DeleteUserPermissionsBoundary"
       ],

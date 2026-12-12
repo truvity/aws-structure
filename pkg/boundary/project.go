@@ -107,9 +107,9 @@ func (s *Spec) employeeACK() (string, error) {
 // policies and grants, and retiring a key. DynamoDB table administration is in
 // (the first user is haven's ACK Tables); SQS is left out because no project
 // uses it yet (add a reviewed statement with the first user). The policy size
-// limit is 6,144 characters, and the transition form is within a few dozen of
-// it: a new statement needs room made first (see AllowManageOwnRole and
-// AllowRead, which each hold what were separate statements).
+// limit is 6,144 characters, and the transition form is within a dozen of it:
+// a new statement needs room made first (see AllowManageOwnRole, AllowRead and
+// DenyKeyRetireBoundaryDelete, which each hold what were separate statements).
 func (s *Spec) builder(name string, legacy bool) (string, error) {
 	roles := s.projectRoles(legacy)
 	policies := s.projectPolicies(legacy)
@@ -125,7 +125,7 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			Resource: star(),
 		},
 		{
-			Sid: "AllowCreateWorkloadRole", Effect: allow, Action: []string{actionCreateRole}, Resource: roles,
+			Sid: "AllowCreateRole", Effect: allow, Action: []string{actionCreateRole}, Resource: roles,
 			Arrays: policy.ArrayResource,
 			Condition: []policy.Condition{
 				workload,
@@ -152,7 +152,7 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			},
 		},
 		{
-			Sid: "AllowManageOwnPolicy", Effect: allow,
+			Sid: "AllowOwnPolicy", Effect: allow,
 			Action: []string{
 				"iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion",
 				"iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy",
@@ -160,17 +160,17 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			Resource: policies, Arrays: policy.ArrayResource,
 		},
 		{
-			Sid: "AllowPassOwnRoleToPodIdentity", Effect: allow, Action: []string{"iam:PassRole"}, Resource: roles,
+			Sid: "AllowPassOwnRole", Effect: allow, Action: []string{"iam:PassRole"}, Resource: roles,
 			Arrays: policy.ArrayResource, Condition: []policy.Condition{passedToPods()},
 		},
 		s.podIdentityStatement(tagCluster, "*"),
 		{
-			Sid: "AllowOwnBucketAdmin", Effect: allow,
+			Sid: "AllowBucketAdmin", Effect: allow,
 			Action: []string{
 				"s3:CreateBucket", "s3:ListBucket", "s3:GetBucket*", "s3:PutBucket*", "s3:DeleteBucket*",
 				"s3:Get*Configuration", "s3:Put*Configuration",
 			},
-			Resource: s.projectBuckets(legacy, false), Arrays: policy.ArrayResource,
+			Resource: s.projectBuckets(legacy, false),
 		},
 		{
 			// A key has no tag before it exists, so creation is conditioned on the
@@ -230,7 +230,7 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 		// Guards. The Denies on create and tag compare values (setting the
 		// builder's own value is fine); the Deny on untag forbids removing either key.
 		{
-			Sid: "DenyRetagProjectOrCluster", Effect: deny, Action: []string{"iam:TagRole", actionCreateRole},
+			Sid: "DenyRetagProject", Effect: deny, Action: []string{"iam:TagRole", actionCreateRole},
 			Resource: star(),
 			Condition: []policy.Condition{
 				cond("Null", "aws:RequestTag/project", "false"),
@@ -256,12 +256,20 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			Condition: []policy.Condition{cond(condStringEquals, "aws:RequestTag/"+tagNameComponent, componentAuditSeal)},
 		},
 		{
-			Sid: "DenyUntagProjectOrCluster", Effect: deny, Action: []string{"iam:UntagRole"}, Resource: star(),
+			Sid: "DenyUntagOwnTags", Effect: deny, Action: []string{"iam:UntagRole"}, Resource: star(),
 			Condition: []policy.Condition{cond("ForAnyValue:StringEquals", "aws:TagKeys", "project", "cluster")},
 		},
 		{
-			Sid: "DenyKeyRetirement", Effect: deny, Action: []string{"kms:ScheduleKeyDeletion", "kms:DisableKey"},
-			Resource: star(),
+			// A tag key of the edge installation boundary's access decision: the
+			// installation tag on a key, a table or any other resource decides
+			// what an edge installation's role may use, so a builder may not
+			// set it, anywhere, at creation or later, nor remove it. ForAnyValue
+			// over tag keys is false for a request that names none, so a
+			// request without tags, or with only project or cluster, is
+			// untouched. component is already guarded by value (DenyAuditSeal)
+			// and project and cluster are the builder's own.
+			Sid: "DenyInstallationTag", Effect: deny, Action: []string{"*"}, Resource: star(),
+			Condition: []policy.Condition{{Operator: "ForAnyValue:StringEquals", Key: "aws:TagKeys", Values: []string{"installation"}, Array: true}},
 		},
 	}
 
@@ -277,12 +285,18 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 		}
 
 		stmts = append(stmts, policy.Statement{
-			Sid: "DenyPlatformMintedRoles", Effect: deny, Action: []string{"iam:*"}, Resource: minted,
+			Sid: "DenyMintedRoles", Effect: deny, Action: []string{"iam:*"}, Resource: minted,
 			Arrays: policy.ArrayResource,
 		})
 	}
 
-	stmts = append(stmts, s.denyBoundaryEdit(), noBoundaryDelete())
+	// One Deny for the two guards that have no condition: retiring a key, and
+	// removing a role's or a user's boundary (NoBoundaryDelete elsewhere).
+	del := noBoundaryDelete()
+	del.Sid = "DenyKeyRetireBoundaryDelete"
+	del.Action = append([]string{"kms:ScheduleKeyDeletion", "kms:DisableKey"}, del.Action...)
+
+	stmts = append(stmts, s.denyBoundaryEdit(), del)
 
 	return marshal(name, stmts)
 }

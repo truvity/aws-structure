@@ -857,7 +857,12 @@ and an IAM controller or deployer with no delegate.
 - is **denied** setting `project` or `cluster` to any other value on `iam:CreateRole` and `iam:TagRole`, and
   `iam:UntagRole` of either key, because the workload boundary scopes keys, buckets and repositories by the
   role's `project` tag: a role re-tagged for another project would reach its data;
-- is **denied** `kms:ScheduleKeyDeletion` and `kms:DisableKey`; key policies, grants, object-level S3, SSM,
+- is **denied** any request, in any service, that names the tag key `installation` (`DenyInstallationTag`), at
+  creation or later, to set or to remove it: the edge installation boundary decides access by that tag on a key or
+  a table, so a builder must not stamp it. A request that names no tag key, or only `project` or `cluster`, is
+  not touched. `component` is guarded by value (the audit seal) and `project` and `cluster` are the builder's own;
+- is **denied** `kms:ScheduleKeyDeletion` and `kms:DisableKey`, and removing a role's or a user's permissions
+  boundary (one statement, `DenyKeyRetireBoundaryDelete`); key policies, grants, object-level S3, SSM,
   DynamoDB items, SQS, users, instance profiles and OIDC providers are not allowed at all.
 
 A project name must not be a hyphen-prefix of another (`x` and `x-y` share `<prefix><cluster>-x-`): KMS aliases and
@@ -872,8 +877,8 @@ names with `false` is a new version of the same policies: nothing is re-attached
 is the hierarchy (list the old boundaries as delegates until nothing uses them).
 
 **Size.** IAM limits a managed policy to 6,144 characters. A test renders every document in every form and
-refuses one over the limit. The largest is the transition builder, about 6.1 thousand characters with short
-names; longer boundary names, a longer bucket prefix or more `ACK` entries use the rest. SQS is not in the
+refuses one over the limit. The largest is the transition builder, 6,135 characters with short names (nine
+to spare); longer boundary names, a longer bucket prefix or more `ACK` entries use the rest. SQS is not in the
 builder for that reason and because no project uses it yet; add a reviewed statement with the first user, and make
 room first (the builder's reads, and its role actions with the attach and boundary guards, are one statement each
 for that reason).

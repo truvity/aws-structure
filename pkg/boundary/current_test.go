@@ -422,7 +422,7 @@ func TestBuildersGuardTheProjectAndClusterTags(t *testing.T) {
 			st := statements(t, docs(t, s)[name])
 
 			for _, key := range []string{"project", "cluster"} {
-				sid := map[string]string{"project": "DenyRetagProjectOrCluster", "cluster": "DenyRetagClusterTag"}[key]
+				sid := map[string]string{"project": "DenyRetagProject", "cluster": "DenyRetagClusterTag"}[key]
 
 				d, ok := st[sid]
 				if !ok || d.Effect != "Deny" {
@@ -449,7 +449,7 @@ func TestBuildersGuardTheProjectAndClusterTags(t *testing.T) {
 				}
 			}
 
-			un, ok := st["DenyUntagProjectOrCluster"]
+			un, ok := st["DenyUntagOwnTags"]
 			if !ok || un.Effect != "Deny" || asList(un.Action)[0] != "iam:UntagRole" {
 				t.Errorf("%s %s: no Deny of UntagRole", form, name)
 			} else if keys := asList(un.Condition["ForAnyValue:StringEquals"]["aws:TagKeys"]); !slices.Equal(keys, []string{"project", "cluster"}) {
@@ -752,13 +752,13 @@ func TestTransitionDiffersOnlyByLegacyNames(t *testing.T) {
 	}
 
 	// The legacy patterns also fit platform roles; the transition builder denies them.
-	if d := statements(t, tr["bound@tech-project-ack"])["DenyPlatformMintedRoles"]; d.Effect != "Deny" ||
+	if d := statements(t, tr["bound@tech-project-ack"])["DenyMintedRoles"]; d.Effect != "Deny" ||
 		!slices.Contains(asList(d.Resource), "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-db-*") ||
 		!slices.Contains(asList(d.Resource), "arn:part:iam::*:role/${aws:PrincipalTag/cluster}-*.db-*") {
-		t.Errorf("transition builder: DenyPlatformMintedRoles = %+v", d)
+		t.Errorf("transition builder: DenyMintedRoles = %+v", d)
 	}
 
-	if _, ok := statements(t, final["bound@tech-project-ack"])["DenyPlatformMintedRoles"]; ok {
+	if _, ok := statements(t, final["bound@tech-project-ack"])["DenyMintedRoles"]; ok {
 		t.Error("the final builder carries the transition deny")
 	}
 
@@ -893,7 +893,7 @@ func TestLegacyOnlyStillRendersNineDocuments(t *testing.T) {
 func TestEmployeeBuilderIgnoresLegacyNames(t *testing.T) {
 	tr := docs(t, transitionSpec())["bound@tech-employee-ack"]
 
-	if strings.Contains(tr, "-*${aws:PrincipalTag/project}-*") || strings.Contains(tr, "DenyPlatformMintedRoles") {
+	if strings.Contains(tr, "-*${aws:PrincipalTag/project}-*") || strings.Contains(tr, "DenyMintedRoles") {
 		t.Error("the employee builder accepts legacy names")
 	}
 }
@@ -1002,7 +1002,7 @@ func TestDottedRoleShape(t *testing.T) {
 		}
 	}
 
-	deny := asList(statements(t, docs(t, transitionSpec())["bound@tech-project-ack"])["DenyPlatformMintedRoles"].Resource)
+	deny := asList(statements(t, docs(t, transitionSpec())["bound@tech-project-ack"])["DenyMintedRoles"].Resource)
 
 	for _, n := range []string{"prod-acme-shop-eu.db-archive", "prod-db-shop"} {
 		// ${aws:PrincipalTag/cluster} is "prod" for the builder of the cluster.
@@ -1013,6 +1013,98 @@ func TestDottedRoleShape(t *testing.T) {
 
 		if !anyGlob(got, rolePrefix+n+"-x") && !anyGlob(got, rolePrefix+n) {
 			t.Errorf("the transition builder does not deny %s", n)
+		}
+	}
+}
+
+// Every builder document refuses any request that names the installation tag
+// key, in any service, and nothing else about tags: project and cluster are
+// the builder's own, and component is guarded by value.
+func TestBuildersDenyTheInstallationTagKey(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
+			doc := docs(t, s)[name]
+
+			d, ok := statements(t, doc)["DenyInstallationTag"]
+			if !ok || d.Effect != "Deny" || !slices.Equal(asList(d.Action), []string{"*"}) || !slices.Equal(asList(d.Resource), []string{"*"}) {
+				t.Errorf("%s %s: DenyInstallationTag is %+v", form, name, d)
+
+				continue
+			}
+
+			// ForAnyValue is false for a request that names no tag key, so a
+			// CreateKey or CreateTable with only project (or other) tags, or none,
+			// is not refused; ForAllValues would be true for it.
+			if len(d.Condition) != 1 {
+				t.Errorf("%s %s: condition %v, want one operator", form, name, d.Condition)
+			}
+
+			keys, ok := d.Condition["ForAnyValue:StringEquals"]["aws:TagKeys"].([]any)
+			if !ok || len(keys) != 1 || keys[0] != "installation" || len(d.Condition["ForAnyValue:StringEquals"]) != 1 {
+				t.Errorf("%s %s: tag keys %v, want exactly [installation]", form, name, d.Condition)
+			}
+
+			if strings.Contains(doc, "ForAllValues") {
+				t.Errorf("%s %s: ForAllValues is true for a request without tags", form, name)
+			}
+
+			// The exact statement, as it is written to IAM.
+			const want = `{"Sid":"DenyInstallationTag","Effect":"Deny","Action":"*","Resource":"*",` +
+				`"Condition":{"ForAnyValue:StringEquals":{"aws:TagKeys":["installation"]}}}`
+			if !strings.Contains(strings.Join(strings.Fields(doc), ""), want) {
+				t.Errorf("%s %s: the statement is not %s", form, name, want)
+			}
+		}
+	}
+}
+
+// The deny of retiring a key and the deny of removing a boundary, which had
+// no condition, are one statement in a builder; it keeps every action of both.
+func TestBuildersMergeKeyRetirementAndBoundaryDelete(t *testing.T) {
+	want := []string{
+		"iam:DeleteRolePermissionsBoundary", "iam:DeleteUserPermissionsBoundary", "kms:DisableKey", "kms:ScheduleKeyDeletion",
+	}
+
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
+			st := statements(t, docs(t, s)[name])
+
+			m := st["DenyKeyRetireBoundaryDelete"]
+			if m.Effect != "Deny" || !slices.Equal(slices.Sorted(slices.Values(asList(m.Action))), want) ||
+				!slices.Equal(asList(m.Resource), []string{"*"}) || len(m.Condition) != 0 {
+				t.Errorf("%s %s: merged deny is %+v, want exactly %v on * with no condition", form, name, m, want)
+			}
+
+			for _, old := range []string{"DenyKeyRetirement", "NoBoundaryDelete"} {
+				if _, ok := st[old]; ok {
+					t.Errorf("%s %s: still has %s beside the merged deny", form, name, old)
+				}
+			}
+		}
+	}
+}
+
+// The installation deny is in the two builders and nowhere else; no other
+// document of any form carries it, and no other document changes with it.
+func TestInstallationTagDenyIsOnTheBuildersOnly(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec(), "edge": edgeSpec(), "both": bothSpec()} {
+		for name, doc := range docs(t, s) {
+			builder := name == "bound@tech-project-ack" || name == "bound@tech-employee-ack"
+			if has := strings.Contains(doc, "DenyInstallationTag"); has != builder {
+				t.Errorf("%s %s: carries DenyInstallationTag = %v, want %v", form, name, has, builder)
+			}
+		}
+	}
+}
+
+// Every builder document fits IAM's limit with room for the deny above; the
+// transition form of the project builder is the tight one.
+func TestBuildersFitTheLimitWithTheInstallationDeny(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
+			if n := len(strings.Join(strings.Fields(docs(t, s)[name]), "")); n > maxPolicyChars {
+				t.Errorf("%s %s is %d characters, over IAM's %d", form, name, n, maxPolicyChars)
+			}
 		}
 	}
 }
