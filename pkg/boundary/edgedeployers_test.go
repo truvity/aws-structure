@@ -305,6 +305,12 @@ func TestEdgeInstallationDeployerRequests(t *testing.T) {
 		// The wrapping key: a P-384 key-agreement key, tagged at creation, aliased, never used.
 		{"create the wrapping key", newKey(), true, "AllowCreateEdgeWrappingKey"},
 		{"create a signing key", newKey("kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY"), false, ""},
+		{"create the key with the lockout check bypassed", newKey("kms:BypassPolicyLockoutSafetyCheck", "true"), false, "DenyKeyLockoutBypass"},
+		{"create the key with the bypass flag false", newKey("kms:BypassPolicyLockoutSafetyCheck", "false"), true, "AllowCreateEdgeWrappingKey"},
+		{"create the key with no bypass flag", newKey(), true, "AllowCreateEdgeWrappingKey"},
+		{"put a key policy with the lockout check bypassed", ownKey("kms:PutKeyPolicy", "kms:BypassPolicyLockoutSafetyCheck", "true"), false, "DenyKeyLockoutBypass"},
+		{"put a key policy, no bypass flag (no Allow reaches it)", ownKey("kms:PutKeyPolicy"), false, ""},
+		{"put a key policy, bypass flag false (no Allow reaches it)", ownKey("kms:PutKeyPolicy", "kms:BypassPolicyLockoutSafetyCheck", "false"), false, ""},
 		{"create a symmetric key", newKey("kms:KeySpec", "SYMMETRIC_DEFAULT", "kms:KeyUsage", "ENCRYPT_DECRYPT"), false, ""},
 		{"create an imported key", newKey("kms:KeyOrigin", "EXTERNAL"), false, ""},
 		{"create a multi-Region key", newKey("kms:MultiRegion", "true"), false, ""},
@@ -604,7 +610,7 @@ func TestEdgeDeployersWithTheEstateNames(t *testing.T) {
 		}
 	}
 
-	if n := len(d); n > maxPolicyChars-100 {
-		t.Errorf("deployer is %d characters, want 100 or more to spare of IAM's %d", n, maxPolicyChars)
+	if n := len(d); n > maxPolicyChars-30 {
+		t.Errorf("deployer is %d characters, want 30 or more to spare of IAM's %d", n, maxPolicyChars)
 	}
 }

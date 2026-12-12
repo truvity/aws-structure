@@ -313,6 +313,17 @@
       "Resource": "arn:part:iam::*:role/*/*"
     },
     {
+      "Sid": "DenyKeyLockoutBypass",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:BypassPolicyLockoutSafetyCheck": "true"
+        }
+      }
+    },
+    {
       "Sid": "DenySessionTagsOnProtectedKeys",
       "Effect": "Deny",
       "Action": "sts:TagSession",
