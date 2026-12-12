@@ -276,12 +276,12 @@
       }
     },
     {
-      "Sid": "DenyInstallationTag",
+      "Sid": "DenyInstallTag",
       "Effect": "Deny",
       "Action": "*",
       "Resource": "*",
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "installation"
           ]

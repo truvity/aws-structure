@@ -857,7 +857,7 @@ and an IAM controller or deployer with no delegate.
 - is **denied** setting `project` or `cluster` to any other value on `iam:CreateRole` and `iam:TagRole`, and
   `iam:UntagRole` of either key, because the workload boundary scopes keys, buckets and repositories by the
   role's `project` tag: a role re-tagged for another project would reach its data;
-- is **denied** any request, in any service, that names the tag key `installation` (`DenyInstallationTag`), at
+- is **denied** any request, in any service, that names the tag key `installation` (`DenyInstallTag`), at
   creation or later, to set or to remove it: the edge installation boundary decides access by that tag on a key or
   a table, so a builder must not stamp it. A request that names no tag key, or only `project` or `cluster`, is
   not touched. `component` is guarded by value (the audit seal) and `project` and `cluster` are the builder's own;
@@ -877,7 +877,7 @@ names with `false` is a new version of the same policies: nothing is re-attached
 is the hierarchy (list the old boundaries as delegates until nothing uses them).
 
 **Size.** IAM limits a managed policy to 6,144 characters. A test renders every document in every form and
-refuses one over the limit. The largest is the transition builder, 6,135 characters with short names (nine
+refuses one over the limit. The largest is the transition builder, 6,140 characters with short names (four
 to spare); longer boundary names, a longer bucket prefix or more `ACK` entries use the rest. SQS is not in the
 builder for that reason and because no project uses it yet; add a reviewed statement with the first user, and make
 room first (the builder's reads, and its role actions with the attach and boundary guards, are one statement each
