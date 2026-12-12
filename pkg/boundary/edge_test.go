@@ -108,8 +108,8 @@ func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *te
 		}
 	}
 
-	if len(st) != 3 {
-		t.Errorf("%d statements, want the two allows and DenyIAM", len(st))
+	if len(st) != 5 {
+		t.Errorf("%d statements, want the two allows and the three Denies", len(st))
 	}
 
 	if x := st["DenyIAM"]; x.Effect != "Deny" || !slices.Equal(asList(x.Action), []string{"iam:*"}) {
@@ -154,5 +154,67 @@ func TestEdgeInstallationIsALeafWithAnExactName(t *testing.T) {
 
 	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "built-in boundary") {
 		t.Errorf("an Extra with the name of the edge installation boundary was accepted: %v", err)
+	}
+}
+
+// The access decision rests on tags, so the role cannot change any: not a
+// role's (DenyIAM), not a key's or a table's, and not a session's.
+func TestEdgeInstallationCannotChangeTheTagsItsAccessRestsOn(t *testing.T) {
+	st := statements(t, docs(t, edgeSpec())[edgeName])
+
+	// IAM: every action, so TagRole, UntagRole, TagUser, PutRolePermissionsBoundary
+	// and DeleteRolePermissionsBoundary are all refused, on any role.
+	if x := st["DenyIAM"]; x.Effect != "Deny" || !slices.Equal(asList(x.Action), []string{"iam:*"}) ||
+		!slices.Equal(asList(x.Resource), []string{"*"}) || len(x.Condition) != 0 {
+		t.Errorf("DenyIAM is %+v", x)
+	}
+
+	// Keys and tables: tag and untag, without a condition on the tag key.
+	k := st["DenyTagChangeOnKeysAndTables"]
+	want := []string{"dynamodb:TagResource", "dynamodb:UntagResource", "kms:TagResource", "kms:UntagResource"}
+
+	if k.Effect != "Deny" || !slices.Equal(slices.Sorted(slices.Values(asList(k.Action))), want) {
+		t.Errorf("DenyTagChangeOnKeysAndTables is %+v, want a Deny of exactly %v", k, want)
+	}
+
+	if !slices.Equal(asList(k.Resource), []string{"*"}) || len(k.Condition) != 0 {
+		t.Errorf("DenyTagChangeOnKeysAndTables is scoped: resource %v, condition %v", k.Resource, k.Condition)
+	}
+
+	// Sessions: sts:TagSession naming a protected key, matched without regard to case.
+	x := st["DenySessionTagsOnProtectedKeys"]
+	if x.Effect != "Deny" || !slices.Equal(asList(x.Action), []string{"sts:TagSession"}) || !slices.Equal(asList(x.Resource), []string{"*"}) {
+		t.Errorf("DenySessionTagsOnProtectedKeys is %+v", x)
+	}
+
+	if len(x.Condition) != 1 {
+		t.Fatalf("DenySessionTagsOnProtectedKeys condition %v, want one operator", x.Condition)
+	}
+
+	keys := asList(x.Condition["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"])
+	if wantKeys := []string{"installation", "customer", "cluster", "component", "project"}; !slices.Equal(keys, wantKeys) {
+		t.Errorf("session tag guard covers %v, want %v", keys, wantKeys)
+	}
+
+	// The Denies are belt and braces: the allowlist reaches no tag, session or IAM action to begin with.
+	for _, a := range actionsOfEffect(t, docs(t, edgeSpec())[edgeName], "Allow") {
+		if strings.Contains(a, "Tag") || strings.HasPrefix(a, "sts:") || strings.HasPrefix(a, "iam:") {
+			t.Errorf("allows %s", a)
+		}
+	}
+}
+
+// The tag Denies reach no other document: the other boundaries are unchanged.
+func TestEdgeInstallationTagDeniesStayOnItsOwnBoundary(t *testing.T) {
+	for name, doc := range docs(t, edgeSpec()) {
+		if name == edgeName {
+			continue
+		}
+
+		for _, sid := range []string{"DenyTagChangeOnKeysAndTables", "DenySessionTagsOnProtectedKeys"} {
+			if strings.Contains(doc, sid) {
+				t.Errorf("%s carries %s", name, sid)
+			}
+		}
 	}
 }
