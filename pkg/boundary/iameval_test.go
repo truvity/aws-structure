@@ -118,6 +118,9 @@ func conditionHolds(op, key string, want []string, ctx map[string][]string) bool
 		set, op = op[:i], op[i+1:]
 	}
 
+	ifExists := strings.HasSuffix(op, "IfExists")
+	op = strings.TrimSuffix(op, "IfExists")
+
 	if op == "Null" {
 		_, present := ctx[key]
 
@@ -141,7 +144,7 @@ func conditionHolds(op, key string, want []string, ctx map[string][]string) bool
 	one := func(got string) bool {
 		match := func(w string) bool {
 			switch base {
-			case "StringEquals":
+			case "StringEquals", "Bool":
 				return got == w
 			case "StringEqualsIgnoreCase":
 				return strings.EqualFold(got, w)
@@ -171,6 +174,9 @@ func conditionHolds(op, key string, want []string, ctx map[string][]string) bool
 	}
 
 	got, present := ctx[key]
+	if !present && ifExists {
+		return true
+	}
 
 	switch set {
 	case "ForAllValues":

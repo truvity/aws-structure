@@ -7,6 +7,9 @@
       "Action": "kms:CreateKey",
       "Resource": "*",
       "Condition": {
+        "Bool": {
+          "kms:MultiRegion": "false"
+        },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
             "installation",
@@ -17,6 +20,7 @@
           ]
         },
         "StringEquals": {
+          "kms:KeyOrigin": "AWS_KMS",
           "kms:KeySpec": "ECC_NIST_P256",
           "kms:KeyUsage": "SIGN_VERIFY"
         },
@@ -26,7 +30,7 @@
         },
         "StringNotLike": {
           "aws:PrincipalTag/vendor": [
-            "*-edge-*",
+            "*-edge*",
             "*/*"
           ],
           "aws:RequestTag/installation": "?????????????????????????????????*"
@@ -57,7 +61,7 @@
         },
         "StringNotLike": {
           "aws:PrincipalTag/vendor": [
-            "*-edge-*",
+            "*-edge*",
             "*/*"
           ],
           "aws:RequestTag/installation": "?????????????????????????????????*"
@@ -72,10 +76,7 @@
         "kms:UpdateAlias",
         "kms:DeleteAlias"
       ],
-      "Resource": [
-        "arn:part:kms:*:*:alias/${aws:PrincipalTag/vendor}/*/edge/session/*",
-        "arn:part:kms:*:*:key/*"
-      ],
+      "Resource": "arn:part:kms:*:*:alias/${aws:PrincipalTag/vendor}/*/edge/session/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceAccount": "${aws:PrincipalAccount}"
@@ -85,7 +86,33 @@
         },
         "StringNotLike": {
           "aws:PrincipalTag/vendor": [
-            "*-edge-*",
+            "*-edge*",
+            "*/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AllowAliasOnEdgeSigningKey",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateAlias",
+        "kms:UpdateAlias",
+        "kms:DeleteAlias"
+      ],
+      "Resource": "arn:part:kms:*:*:key/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "kms:KeySpec": "ECC_NIST_P256"
+        },
+        "StringLike": {
+          "aws:PrincipalTag/vendor": "?*",
+          "aws:ResourceTag/installation": "${aws:PrincipalTag/vendor}-edge-?*"
+        },
+        "StringNotLike": {
+          "aws:PrincipalTag/vendor": [
+            "*-edge*",
             "*/*"
           ]
         }
@@ -104,7 +131,8 @@
       "Resource": "arn:part:kms:*:*:key/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "kms:KeySpec": "ECC_NIST_P256"
         },
         "StringLike": {
           "aws:PrincipalTag/vendor": "?*",
@@ -112,7 +140,7 @@
         },
         "StringNotLike": {
           "aws:PrincipalTag/vendor": [
-            "*-edge-*",
+            "*-edge*",
             "*/*"
           ]
         }
@@ -128,7 +156,8 @@
           "kms:ScheduleKeyDeletionPendingWindowInDays": "30"
         },
         "StringEquals": {
-          "aws:ResourceAccount": "${aws:PrincipalAccount}"
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "kms:KeySpec": "ECC_NIST_P256"
         },
         "StringLike": {
           "aws:PrincipalTag/vendor": "?*",
@@ -136,7 +165,7 @@
         },
         "StringNotLike": {
           "aws:PrincipalTag/vendor": [
-            "*-edge-*",
+            "*-edge*",
             "*/*"
           ]
         }
@@ -174,16 +203,72 @@
       }
     },
     {
+      "Sid": "DenyClaimProject",
+      "Effect": "Deny",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/project": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimCluster",
+      "Effect": "Deny",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/cluster": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimComponent",
+      "Effect": "Deny",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/component": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyClaimCustomer",
+      "Effect": "Deny",
+      "Action": "kms:TagResource",
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/customer": "false"
+        }
+      }
+    },
+    {
       "Sid": "DenyTagOrAliasOutsideSessionAliases",
       "Effect": "Deny",
       "Action": [
         "kms:TagResource",
-        "kms:CreateAlias"
+        "kms:CreateAlias",
+        "kms:UpdateAlias"
       ],
       "Resource": "*",
       "Condition": {
         "ForAnyValue:StringNotLike": {
           "kms:ResourceAliases": "alias/${aws:PrincipalTag/vendor}/*/edge/session/*"
+        }
+      }
+    },
+    {
+      "Sid": "DenyKeyLockoutBypass",
+      "Effect": "Deny",
+      "Action": "kms:CreateKey",
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:BypassPolicyLockoutSafetyCheck": "true"
         }
       }
     },
