@@ -153,13 +153,13 @@ func scheduleDeletionIfPresent() policy.Condition {
 //     boundary Names.EdgeInstallation (the one boundary this one delegates),
 //     under the name "<cluster>-<installation>.app-session" (the name is built
 //     from the request tag, so the name and the tag cannot disagree), with no
-//     path. After creation it may change the role's trust and delete it, put,
-//     delete, attach and detach its policies only while the role still carries
-//     the edge installation boundary, and pass it to Pod Identity, only while
-//     the role carries an installation tag; it may not change or remove the
-//     role's boundary. The stack uses inline role policies; the deployer has no
-//     iam:CreatePolicy (attaching an existing managed policy is possible, and
-//     capped by the role's own boundary);
+//     path. After creation it may change the role's trust and delete it, put and
+//     delete its inline policies only while the role still carries the edge
+//     installation boundary, and pass it to Pod Identity, only while the role
+//     carries an installation tag; it may not change or remove the role's
+//     boundary. The stack uses inline role policies only: the deployer cannot
+//     attach or detach a managed policy (AWS-managed included) and has no
+//     iam:CreatePolicy;
 //   - the wrapping key: kms:CreateKey with an installation tag, a P-384
 //     key-agreement key made by KMS (not imported, not multi-Region), nothing
 //     else; its human alias
@@ -174,7 +174,11 @@ func scheduleDeletionIfPresent() policy.Condition {
 // It also associates the role with the installation's ServiceAccount (the
 // Pod Identity association actions), on the clusters named by its own tag
 // "cluster", in its own account. Tag scoping of the associations is left for
-// when the document has room: the role it may pass is the one it made.
+// when the document has room: the role it may pass is the one it made. The
+// stack creates the associations UNTAGGED: a request that names tag keys is
+// refused by the claiming Denies when the cluster carries a project, cluster,
+// component or customer tag (the cluster is the resource the create is checked
+// against), so the stack must not tag them.
 //
 // One deployer serves every installation of its account, and it makes the role
 // of each: it therefore has indirect use of every edge installation in the
@@ -234,12 +238,10 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 			Resource: []string{aRole}, Condition: []policy.Condition{own},
 		},
 		{
-			// A role's policies, only while the role still carries the edge installation
+			// A role's inline policies (no attach, no detach), only while the role still carries the edge installation
 			// boundary: a role that lost it (or never had it) cannot be given a policy.
 			Sid: "AllowEdgeRolePolicies", Effect: allow,
-			Action: []string{
-				"iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
-			},
+			Action:   []string{"iam:PutRolePolicy", "iam:DeleteRolePolicy"},
 			Resource: []string{aRole}, Condition: []policy.Condition{own, roleBoundary},
 		},
 		{
@@ -333,7 +335,9 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 		},
 		{
 			Sid: "DenySessionTagsOnProtectedKeys", Effect: deny, Action: []string{"sts:TagSession"}, Resource: star(),
-			Condition: []policy.Condition{cond("ForAnyValue:StringEqualsIgnoreCase", "aws:TagKeys", edgeProtectedTagKeys...)},
+			Condition: []policy.Condition{
+				cond("ForAnyValue:StringEqualsIgnoreCase", "aws:TagKeys", append([]string{"vendor"}, edgeProtectedTagKeys...)...),
+			},
 		},
 		// Stated outright, as the edge installation boundary states DenyIAM: no Allow
 		// reaches a boundary policy, and none may be added to: the policy edits on the

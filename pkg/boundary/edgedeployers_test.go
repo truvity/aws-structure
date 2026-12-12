@@ -261,7 +261,10 @@ func TestEdgeInstallationDeployerRequests(t *testing.T) {
 		// A role it made: trust, policies, delete, pass; not the boundary, not the tag.
 		{"update the trust of its role", existingRole("iam:UpdateAssumeRolePolicy"), true, "AllowManageEdgeRole"},
 		{"put a policy on its role", existingRole("iam:PutRolePolicy", "iam:PermissionsBoundary", boundaryARN), true, "AllowEdgeRolePolicies"},
-		{"attach a policy to its role", existingRole("iam:AttachRolePolicy", "iam:PermissionsBoundary", boundaryARN), true, "AllowEdgeRolePolicies"},
+		{"delete an inline policy of its role", existingRole("iam:DeleteRolePolicy", "iam:PermissionsBoundary", boundaryARN), true, "AllowEdgeRolePolicies"},
+		{"attach a managed policy to its role", existingRole("iam:AttachRolePolicy", "iam:PermissionsBoundary", boundaryARN, "iam:PolicyARN", "arn:part:iam::aws:policy/AdministratorAccess"), false, ""},
+		{"detach a managed policy from its role", existingRole("iam:DetachRolePolicy", "iam:PermissionsBoundary", boundaryARN), false, ""},
+		{"create a managed policy", call("iam:CreatePolicy", "arn:part:iam::acct:policy/devel-acme-edge-shop.app-session-policy"), false, ""},
 		{"put a policy on a role that has no boundary", existingRole("iam:PutRolePolicy"), false, ""},
 		{"put a policy on a role under another boundary", existingRole("iam:PutRolePolicy", "iam:PermissionsBoundary", "arn:part:iam::acct:policy/bound@default"), false, ""},
 		{"delete a policy of a role under another boundary", existingRole("iam:DeleteRolePolicy", "iam:PermissionsBoundary", "arn:part:iam::acct:policy/bound@default"), false, ""},
@@ -290,6 +293,13 @@ func TestEdgeInstallationDeployerRequests(t *testing.T) {
 		{"associate on another cluster", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/prod", "aws:PrincipalTag/cluster", "devel"), false, ""},
 		{"associate on a cluster of another account", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:other:cluster/devel", "aws:PrincipalTag/cluster", "devel"), false, ""},
 		{"associate with no cluster tag", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/devel"), false, ""},
+		// The stack creates associations untagged. A request that names tag keys is checked
+		// against the cluster, and a cluster that carries a project (or cluster, component,
+		// customer) tag is "already claimed": the claiming Denies refuse the request.
+		{"associate untagged on a cluster that carries project and cluster tags", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/devel", "aws:PrincipalTag/cluster", "devel",
+			"aws:ResourceTag/project", "devel", "aws:ResourceTag/cluster", "devel"), true, "AllowPodIdentityAssociations"},
+		{"associate WITH tags on a cluster that carries project and cluster tags", call("eks:CreatePodIdentityAssociation", "arn:part:eks:eu-central-1:acct:cluster/devel", "aws:PrincipalTag/cluster", "devel",
+			"aws:ResourceTag/project", "devel", "aws:ResourceTag/cluster", "devel", "aws:RequestTag/component", "session", "aws:TagKeys", []string{"component"}), false, "DenyClaimProject"},
 		{"tag a cluster", call("eks:TagResource", "arn:part:eks:eu-central-1:acct:cluster/devel", "aws:PrincipalTag/cluster", "devel"), false, ""},
 
 		// The wrapping key: a P-384 key-agreement key, tagged at creation, aliased, never used.
@@ -354,6 +364,8 @@ func TestEdgeInstallationDeployerRequests(t *testing.T) {
 
 		// Nothing else.
 		{"tag a session", call("sts:TagSession", "*", "aws:TagKeys", []string{"installation"}), false, "DenySessionTagsOnProtectedKeys"},
+		{"tag a session with the vendor", call("sts:TagSession", "*", "aws:TagKeys", []string{"vendor"}), false, ""}, // DenyOtherTagKeys reads it first, on any action
+		{"tag a session with the cluster", call("sts:TagSession", "*", "aws:TagKeys", []string{"Cluster"}), false, ""},
 		{"read a secret", call("secretsmanager:GetSecretValue", "*"), false, ""},
 		{"write a bucket", call("s3:PutObject", "arn:part:s3:::b/k"), false, ""},
 	})
