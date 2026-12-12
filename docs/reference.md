@@ -929,6 +929,13 @@ written once with the resource, and never rewritten or removed. A boundary limit
 who may assume either role, with which session tags, and who may edit it, are the role's trust policy and the
 organization's own rules.
 
+**Trust requirement, for both roles.** The roles' own tags are load-bearing: `${aws:PrincipalTag/cluster}` pins the
+deployer's Pod Identity clusters and `${aws:PrincipalTag/vendor}` pins the vendor's keys and aliases. A session tag of the
+same key would override the role's tag, so the trust policy must grant no `sts:TagSession`, or must explicitly deny session
+tags named `vendor`, `cluster`, `installation`, `customer`, `component` and `project`. Each boundary's
+`DenySessionTagsOnProtectedKeys` covers only the sessions the role itself chains onward, not the session it runs in; that
+one is set when the role is assumed, by the trust policy, which no boundary statement reaches.
+
 **`Names.EdgeInstallationDeployer`** bounds the role the edge installation stack runs as, one per account. It needs
 `Names.EdgeInstallation` and its `Hierarchy` entry must delegate exactly that boundary (`Validate` checks both): it
 may create the installation's role only under it. The estate names its boundaries `pb@...`, under no path, so the delegate
@@ -938,16 +945,16 @@ is `arn:<partition>:iam::*:policy/pb@tech-edge-installation`.
 |---|---|
 | create the installation's role (`iam:CreateRole`, `iam:TagRole`) | the role's `iam:PermissionsBoundary` is the edge installation boundary; the name is `*-<installation tag>.app-session`, built from the request tag, so name and tag cannot disagree; no path (`DenyRoleWithPath`: a path such as `/edge-keys/` belongs to the vendor deployers' roles). No `ResourceTag` is asked of `iam:TagRole`: a create with tags is authorized as a tag request before the role has a tag |
 | read, change the trust of, and delete a role it made | name `*-edge-*.app-session` and an `installation` tag of the shape |
-| put, delete, attach and detach a role's policies | the same, and the role must still carry the edge installation boundary (`ArnLike` on `iam:PermissionsBoundary`, a condition key IAM evaluates on these four actions against the role's current boundary) |
-| pass the role (`iam:PassedToService` `pods.eks.amazonaws.com`, `StringEqualsIfExists`) and make the Pod Identity associations | the clusters named by the deployer role's own `cluster` tag, in its own account (the role needs that tag). Tag scoping of the associations is not in yet: the role it may pass is the one it made |
+| put and delete a role's inline policies | the same, and the role must still carry the edge installation boundary (`ArnLike` on `iam:PermissionsBoundary`, a condition key IAM evaluates on these actions against the role's current boundary). No attach and no detach |
+| pass the role (`iam:PassedToService` `pods.eks.amazonaws.com`, `StringEqualsIfExists`) and make the Pod Identity associations | the clusters named by the deployer role's own `cluster` tag, in its own account (the role needs that tag). Tag scoping of the associations is not in yet: the role it may pass is the one it made. **The stack creates the associations untagged**: a request that names tag keys is checked against the cluster, and a cluster that carries a project, cluster, component or customer tag is refused by the claiming Denies |
 | create the wrapping key (`kms:CreateKey`, `kms:TagResource`) | `kms:KeySpec` `ECC_NIST_P384`, `kms:KeyUsage` `KEY_AGREEMENT`, `kms:KeyOrigin` `AWS_KMS`, not multi-Region (`kms:MultiRegion` false); the request tag `installation` of the shape. No pin on the tag Allow: it also authorizes the tag request a create with tags makes |
 | alias it (`alias/<vendor>/<customer>/edge/installation/wrapping` only) | the key must already carry an `installation` tag of the shape and be a P-384 key |
 | read, describe, enable, disable the key, `kms:ScheduleKeyDeletion` | key carries the tag and is P-384; deletion only with `kms:ScheduleKeyDeletionPendingWindowInDays` at least 30 (`NumericGreaterThanEqualsIfExists`, the key exists on that action alone, and a request that names no window gets KMS's default, 30). No `Sign`, `Decrypt`, `DeriveSharedSecret`, `GetPublicKey`, key policy, grant or `CancelKeyDeletion` |
 | create the table (`dynamodb:CreateTable`, `TagResource`), then its settings and delete it | name `*-<installation tag>-session`, in its own account, the table carries the tag; no item action at all |
 
-The stack uses **inline role policies** (`iam:PutRolePolicy`) only, and the deployer has **no `iam:CreatePolicy`** (nor
-`CreatePolicyVersion`, `DeletePolicyVersion` or `DeletePolicy`); there was no room for them in the document. Attaching an
-existing managed policy to a role it made is possible, and capped by that role's boundary. `DenyBoundaryPolicyEdit`
+The stack uses **inline role policies** (`iam:PutRolePolicy`) only. The deployer cannot attach or detach a managed
+policy, AWS-managed ones included, and has **no `iam:CreatePolicy`** (nor `CreatePolicyVersion`, `DeletePolicyVersion` or
+`DeletePolicy`); there was no room for them in the document. `DenyBoundaryPolicyEdit`
 refuses policy-version edits and policy deletion on every policy named with the estate's boundary prefix (`pb@*`);
 `DenyBoundaryChange` refuses setting or removing the boundary of any role.
 
@@ -959,7 +966,7 @@ P-256 signing keys.
 Tags. `DenyLongInstallation` and `DenyOtherTagKeys` hold every request, in any service, to a tag value of at most
 32 characters and to the five tag keys `installation`, `customer`, `cluster`, `component` and `project`, compared
 case-sensitively, so a resource can never carry both `installation` and `Installation`. **The stack must set no
-tag key beyond those five, default tags included**: a Pulumi provider's default tags (a `Name`, `ManagedBy`)
+tag key beyond those five, default tags included, and creates Pod Identity associations with no tags at all**: a Pulumi provider's default tags (a `Name`, `ManagedBy`)
 would be refused. `DenyRetagInstallation` and `DenyUntagInstallation` refuse a tag or untag naming the `installation`
 key, in any case, on a resource that already has one (creating with tags is not refused: the resource has no tag yet).
 `DenyClaimProject`, `DenyClaimCluster`, `DenyClaimComponent` and `DenyClaimCustomer` refuse any tag request on a
@@ -969,8 +976,8 @@ Together, a role, key or table that already carries a project, cluster, componen
 that has an alias, cannot be claimed for an installation by stamping it. The one claimable resource left is an untagged,
 unaliased one; the account's rule that every key and table is tagged at creation covers it. DynamoDB may not report a
 request's tag keys on `CreateTable`; the tag value and the name still hold. `DenySessionTagsOnProtectedKeys` is the edge
-installation boundary's. The document is within about 125 characters of IAM's limit with the short names the tests use
-(and about 150 with `pb@` names and the `aws` partition), so a new statement needs room made first; `DenyKeyLockoutBypass`
+installation boundary's, with `vendor` added. The document is within about 160 characters of IAM's limit with the short names the tests use
+(and about 185 with `pb@` names and the `aws` partition), so a new statement needs room made first; `DenyKeyLockoutBypass`
 (`kms:BypassPolicyLockoutSafetyCheck`) is on the vendor keys boundary and was left out of this one for that reason.
 Golden file `pkg/boundary/testdata/current/final-member-tech-edge-installation-deployer.json`.
 

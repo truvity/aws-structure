@@ -49,9 +49,7 @@
       "Effect": "Allow",
       "Action": [
         "iam:PutRolePolicy",
-        "iam:DeleteRolePolicy",
-        "iam:AttachRolePolicy",
-        "iam:DetachRolePolicy"
+        "iam:DeleteRolePolicy"
       ],
       "Resource": "arn:part:iam::*:role/*-edge-*.app-session",
       "Condition": {
@@ -322,6 +320,7 @@
       "Condition": {
         "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
+            "vendor",
             "installation",
             "customer",
             "cluster",
