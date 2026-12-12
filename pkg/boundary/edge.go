@@ -73,7 +73,10 @@ func ownInstallation() []policy.Condition {
 //   - DenySessionTagsOnProtectedKeys: the role cannot pass a session tag that
 //     names one of the protected keys, so a chained session cannot carry a
 //     different installation. The match ignores case, because a session tag
-//     key is not case-sensitive in a role's tags.
+//     key is not case-sensitive in a role's tags. It governs only the
+//     sessions this role itself creates (role chaining); the session the role
+//     runs in is set when it is assumed, by the role's trust policy, which no
+//     boundary statement reaches.
 //
 // A boundary limits only the role it is attached to. These Denies do not stop
 // another principal from tagging a key or a table, and do not decide who may
