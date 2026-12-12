@@ -268,9 +268,19 @@ func TestEdgeInstallationSessionKeyRequests(t *testing.T) {
 		{"sign with a P-256 key that has no alias", signing("kms:Sign"), false, ""},
 		{"sign with a key whose only alias is outside the session space", signing("kms:Sign", otherAlias), false, ""},
 		{"sign with the wrapping alias", signing("kms:Sign", wrappingAlias), false, ""},
-		{"sign with a P-256 key of another usage", key("kms:Sign", "kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "KEY_AGREEMENT", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+		{
+			"sign with a P-256 key of another usage",
+			key("kms:Sign", "kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "KEY_AGREEMENT", "kms:ResourceAliases", []string{sessionAlias}),
+			false,
+			"",
+		},
 		{"sign with a P-384 key under the session alias", agreement("kms:Sign", sessionAlias), false, ""},
-		{"public key of an RSA key", key("kms:GetPublicKey", "kms:KeySpec", "RSA_2048", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+		{
+			"public key of an RSA key",
+			key("kms:GetPublicKey", "kms:KeySpec", "RSA_2048", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}),
+			false,
+			"",
+		},
 
 		{"derive with the wrapping key", agreement("kms:DeriveSharedSecret", wrappingAlias), true, "AllowDeriveOwnWrappingKey"},
 		{"read the wrapping key's public half at start", agreement("kms:GetPublicKey", wrappingAlias), true, "AllowDeriveOwnWrappingKey"},
@@ -279,10 +289,20 @@ func TestEdgeInstallationSessionKeyRequests(t *testing.T) {
 		{"derive with a P-384 key under an alias outside the wrapping alias", agreement("kms:DeriveSharedSecret", sessionAlias), false, ""},
 		{"derive with a P-256 signing key", signing("kms:DeriveSharedSecret", sessionAlias), false, ""},
 		{"derive with a P-256 signing key under the wrapping alias", signing("kms:DeriveSharedSecret", wrappingAlias), false, ""},
-		{"derive with a P-384 key of usage SIGN_VERIFY", key("kms:DeriveSharedSecret", "kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{wrappingAlias}), false, ""},
+		{
+			"derive with a P-384 key of usage SIGN_VERIFY",
+			key("kms:DeriveSharedSecret", "kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{wrappingAlias}),
+			false,
+			"",
+		},
 
 		{"describe any key of the installation", key("kms:DescribeKey", "kms:KeySpec", "RSA_2048"), true, "AllowDescribeOwnInstallationKeys"},
-		{"describe a key of another installation", call("kms:DescribeKey", keyARN, "aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", "other-edge-shop"), false, ""},
+		{
+			"describe a key of another installation",
+			call("kms:DescribeKey", keyARN, "aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", "other-edge-shop"),
+			false,
+			"",
+		},
 
 		{"sign with a key of another installation", call("kms:Sign", keyARN,
 			"aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", "other-edge-shop",
