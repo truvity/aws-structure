@@ -893,6 +893,14 @@ name, so a new site needs no IAM change: its keys are usable as soon as they car
 | `AllowKMSSignOwnInstallationKeys` | `kms:Sign`, `kms:GetPublicKey`, `kms:DescribeKey`, `kms:DeriveSharedSecret` on any key | `aws:ResourceTag/installation` equals `${aws:PrincipalTag/installation}`, `aws:ResourceAccount` equals `${aws:PrincipalAccount}` (the principal's own account), and `aws:PrincipalTag/installation` is `StringLike` `?*` (a tag value can be empty, and an empty value on both sides would match; an empty or missing principal tag matches nothing) |
 | `AllowDynamoDBOwnInstallationTables` | `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem`, `ConditionCheckItem`, `DeleteItem` on `table/*` | the same three conditions |
 | `DenyIAM` | denies `iam:*`, so the role cannot tag, re-tag or pass a role and the chain ends here | |
+| `DenyTagChangeOnKeysAndTables` | denies `kms:TagResource`, `kms:UntagResource`, `dynamodb:TagResource` and `dynamodb:UntagResource` on any resource, whatever the tag key (creating a key or a table with tags is authorized as a tag action and is refused too) | |
+| `DenySessionTagsOnProtectedKeys` | denies `sts:TagSession` | a tag key among `installation`, `customer`, `cluster`, `component` and `project` (`ForAnyValue:StringEqualsIgnoreCase` on `aws:TagKeys`) |
+
+The access decision rests on tags, so the role may not change any of them: not a role's (`DenyIAM`), not a key's or a
+table's, and not a session's. The three Denies are belt and braces over an allowlist that reaches none of these
+actions. They bound only this role. They do not stop another principal from tagging a key or a table, and they do not
+decide who may set session tags when the role is assumed: the policies of the principals that tag keys and tables, and
+the role's trust policy, do that.
 
 The table `Resource` is `table/*`, and IAM's `*` spans a `/`, so it also covers a table's indexes and streams. A
 `Query` on an index is allowed and still gated by the table's `installation` tag (an index has no tag of its own);

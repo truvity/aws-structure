@@ -49,6 +49,34 @@
       "Effect": "Deny",
       "Action": "iam:*",
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyTagChangeOnKeysAndTables",
+      "Effect": "Deny",
+      "Action": [
+        "kms:TagResource",
+        "kms:UntagResource",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenySessionTagsOnProtectedKeys",
+      "Effect": "Deny",
+      "Action": "sts:TagSession",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "installation",
+            "customer",
+            "cluster",
+            "component",
+            "project"
+          ]
+        }
+      }
     }
   ]
 }
