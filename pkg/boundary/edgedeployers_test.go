@@ -140,7 +140,7 @@ func TestEdgeDeployersAreTheirOwnDocuments(t *testing.T) {
 			t.Errorf("%s is the edge installation document", name)
 		}
 
-		for _, sid := range []string{"AllowKMSSignOwnInstallationKeys", "AllowDynamoDBOwnInstallationTables"} {
+		for _, sid := range []string{"AllowSignOwnSessionKeys", "AllowDeriveOwnWrappingKey", "AllowDynamoDBOwnInstallationTables"} {
 			if strings.Contains(ds[name], sid) {
 				t.Errorf("%s carries %s", name, sid)
 			}

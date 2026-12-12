@@ -893,10 +893,27 @@ gateway spanning every site behind it, running a service that signs tokens with 
 one DynamoDB table. It reads one principal tag, `installation`, and matches it to the resource tag of the same
 name, so a new site needs no IAM change: its keys are usable as soon as they carry the tag.
 
+The installation match is three conditions: `aws:ResourceTag/installation` equals `${aws:PrincipalTag/installation}`,
+`aws:ResourceAccount` equals `${aws:PrincipalAccount}` (the principal's own account), and
+`aws:PrincipalTag/installation` is `StringLike` `?*` (a tag value can be empty, and an empty value on both sides
+would match; an empty or missing principal tag matches nothing).
+
+The role may use only the two kinds of key the service has, each on that kind only: a P-256 signing key under the
+session alias space, and the P-384 key-agreement key under the wrapping alias. A key of another type, or one with no
+alias or one outside the pattern, is refused even when it carries the installation tag. The alias pin works together
+with the installation match, not instead of it: the vendor is not a principal tag of the session role, so the vendor
+position of the alias is a wildcard and the installation tag names the installation. `kms:KeySpec`, `kms:KeyUsage`
+and `kms:ResourceAliases` are condition keys of `Sign`, `GetPublicKey` and `DeriveSharedSecret` in the AWS Service
+Authorization Reference. `GetPublicKey` is on both keys: the service reads the public half of the key-agreement key
+when it starts. The two alias patterns are one constant each in the library (`edgeSessionAlias`,
+`edgeWrappingAlias`), shared with the boundaries of the roles that create the keys.
+
 | Statement | Allows | Condition |
 |---|---|---|
-| `AllowKMSSignOwnInstallationKeys` | `kms:Sign`, `kms:GetPublicKey`, `kms:DescribeKey`, `kms:DeriveSharedSecret` on any key | `aws:ResourceTag/installation` equals `${aws:PrincipalTag/installation}`, `aws:ResourceAccount` equals `${aws:PrincipalAccount}` (the principal's own account), and `aws:PrincipalTag/installation` is `StringLike` `?*` (a tag value can be empty, and an empty value on both sides would match; an empty or missing principal tag matches nothing) |
-| `AllowDynamoDBOwnInstallationTables` | `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem`, `ConditionCheckItem`, `DeleteItem` on `table/*` | the same three conditions |
+| `AllowSignOwnSessionKeys` | `kms:Sign`, `kms:GetPublicKey` on any key | the installation match below, and `kms:KeySpec` equals `ECC_NIST_P256`, `kms:KeyUsage` equals `SIGN_VERIFY`, and `kms:ResourceAliases` has a value `ForAnyValue:StringLike` `alias/*/*/edge/session/*` (a key with no alias has an empty set and matches nothing) |
+| `AllowDeriveOwnWrappingKey` | `kms:DeriveSharedSecret`, `kms:GetPublicKey` on any key | the installation match below, and `kms:KeySpec` equals `ECC_NIST_P384`, `kms:KeyUsage` equals `KEY_AGREEMENT`, and an alias `ForAnyValue:StringLike` `alias/*/*/edge/installation/wrapping` |
+| `AllowDescribeOwnInstallationKeys` | `kms:DescribeKey` on any key | the installation match only |
+| `AllowDynamoDBOwnInstallationTables` | `GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem`, `ConditionCheckItem`, `DeleteItem` on `table/*` | the installation match |
 | `DenyIAM` | denies `iam:*`, so the role cannot tag, re-tag or pass a role and the chain ends here | |
 | `DenyTagChangeOnKeysAndTables` | denies `kms:TagResource`, `kms:UntagResource`, `dynamodb:TagResource` and `dynamodb:UntagResource` on any resource, whatever the tag key (creating a key or a table with tags is authorized as a tag action and is refused too) | |
 | `DenySessionTagsOnProtectedKeys` | denies `sts:TagSession` | a tag key among `installation`, `customer`, `cluster`, `component` and `project` (`ForAnyValue:StringEqualsIgnoreCase` on `aws:TagKeys`) |

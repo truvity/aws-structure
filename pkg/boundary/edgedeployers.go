@@ -212,7 +212,7 @@ func (s *Spec) edgeInstallationDeployer() (string, error) {
 	aTable := fmt.Sprintf("arn:%s:dynamodb:*:%s:table/*-edge-*-session", s.Partition, account)
 	newTable := fmt.Sprintf("arn:%s:dynamodb:*:%s:table/*-${aws:RequestTag/installation}-session", s.Partition, account)
 	key := fmt.Sprintf("arn:%s:kms:*:%s:key/*", s.Partition, account)
-	aliasWrapping := fmt.Sprintf("arn:%s:kms:*:%s:alias/*/*/edge/installation/wrapping", s.Partition, account)
+	aliasWrapping := fmt.Sprintf("arn:%s:kms:*:%s:%s", s.Partition, account, edgeWrappingAlias)
 	own := carriesInstallation(edgeInstallationLike)
 	p384 := cond(condStringEquals, "kms:KeySpec", "ECC_NIST_P384")
 	cluster := tagCluster
@@ -418,7 +418,7 @@ func (s *Spec) edgeKeys() (string, error) {
 		return append(append([]policy.Condition{}, vendor...), c...)
 	}
 	key := fmt.Sprintf("arn:%s:kms:*:*:key/*", s.Partition)
-	alias := fmt.Sprintf("arn:%s:kms:*:*:alias/%s/*/edge/session/*", s.Partition, tagVendor)
+	alias := fmt.Sprintf("arn:%s:kms:*:*:alias/%s/*/edge/session/*", s.Partition, tagVendor) // edgeSessionAlias with the vendor pinned
 	own := carriesInstallation(vendorLike)
 	p256 := cond(condStringEquals, "kms:KeySpec", "ECC_NIST_P256")
 	notSessionAlias := cond("ForAnyValue:StringNotLike", "kms:ResourceAliases", "alias/"+tagVendor+"/*/edge/session/*")
