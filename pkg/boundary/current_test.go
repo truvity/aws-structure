@@ -1025,9 +1025,9 @@ func TestBuildersDenyTheInstallationTagKey(t *testing.T) {
 		for _, name := range []string{"bound@tech-project-ack", "bound@tech-employee-ack"} {
 			doc := docs(t, s)[name]
 
-			d, ok := statements(t, doc)["DenyInstallationTag"]
+			d, ok := statements(t, doc)["DenyInstallTag"]
 			if !ok || d.Effect != "Deny" || !slices.Equal(asList(d.Action), []string{"*"}) || !slices.Equal(asList(d.Resource), []string{"*"}) {
-				t.Errorf("%s %s: DenyInstallationTag is %+v", form, name, d)
+				t.Errorf("%s %s: DenyInstallTag is %+v", form, name, d)
 
 				continue
 			}
@@ -1039,8 +1039,8 @@ func TestBuildersDenyTheInstallationTagKey(t *testing.T) {
 				t.Errorf("%s %s: condition %v, want one operator", form, name, d.Condition)
 			}
 
-			keys, ok := d.Condition["ForAnyValue:StringEquals"]["aws:TagKeys"].([]any)
-			if !ok || len(keys) != 1 || keys[0] != "installation" || len(d.Condition["ForAnyValue:StringEquals"]) != 1 {
+			keys, ok := d.Condition["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"].([]any)
+			if !ok || len(keys) != 1 || keys[0] != "installation" || len(d.Condition["ForAnyValue:StringEqualsIgnoreCase"]) != 1 {
 				t.Errorf("%s %s: tag keys %v, want exactly [installation]", form, name, d.Condition)
 			}
 
@@ -1048,9 +1048,15 @@ func TestBuildersDenyTheInstallationTagKey(t *testing.T) {
 				t.Errorf("%s %s: ForAllValues is true for a request without tags", form, name)
 			}
 
+			// IAM matches a tag key without regard to case, so the operator must
+			// too: Installation=x would slip past StringEquals.
+			if _, plain := d.Condition["ForAnyValue:StringEquals"]; plain {
+				t.Errorf("%s %s: the tag key is compared case-sensitively", form, name)
+			}
+
 			// The exact statement, as it is written to IAM.
-			const want = `{"Sid":"DenyInstallationTag","Effect":"Deny","Action":"*","Resource":"*",` +
-				`"Condition":{"ForAnyValue:StringEquals":{"aws:TagKeys":["installation"]}}}`
+			const want = `{"Sid":"DenyInstallTag","Effect":"Deny","Action":"*","Resource":"*",` +
+				`"Condition":{"ForAnyValue:StringEqualsIgnoreCase":{"aws:TagKeys":["installation"]}}}`
 			if !strings.Contains(strings.Join(strings.Fields(doc), ""), want) {
 				t.Errorf("%s %s: the statement is not %s", form, name, want)
 			}
@@ -1090,8 +1096,8 @@ func TestInstallationTagDenyIsOnTheBuildersOnly(t *testing.T) {
 	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec(), "edge": edgeSpec(), "both": bothSpec()} {
 		for name, doc := range docs(t, s) {
 			builder := name == "bound@tech-project-ack" || name == "bound@tech-employee-ack"
-			if has := strings.Contains(doc, "DenyInstallationTag"); has != builder {
-				t.Errorf("%s %s: carries DenyInstallationTag = %v, want %v", form, name, has, builder)
+			if has := strings.Contains(doc, "DenyInstallTag"); has != builder {
+				t.Errorf("%s %s: carries DenyInstallTag = %v, want %v", form, name, has, builder)
 			}
 		}
 	}

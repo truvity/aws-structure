@@ -267,9 +267,13 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			// over tag keys is false for a request that names none, so a
 			// request without tags, or with only project or cluster, is
 			// untouched. component is already guarded by value (DenyAuditSeal)
-			// and project and cluster are the builder's own.
-			Sid: "DenyInstallationTag", Effect: deny, Action: []string{"*"}, Resource: star(),
-			Condition: []policy.Condition{{Operator: "ForAnyValue:StringEquals", Key: "aws:TagKeys", Values: []string{"installation"}, Array: true}},
+			// and project and cluster are the builder's own. IAM matches a tag key
+			// without regard to case, so the operator does too: Installation=x is
+			// the same tag.
+			Sid: "DenyInstallTag", Effect: deny, Action: []string{"*"}, Resource: star(),
+			Condition: []policy.Condition{
+				{Operator: "ForAnyValue:StringEqualsIgnoreCase", Key: "aws:TagKeys", Values: []string{"installation"}, Array: true},
+			},
 		},
 	}
 
