@@ -20,6 +20,22 @@ import (
 // tagInstallation is the principal tag naming the installation.
 const tagInstallation = "${aws:PrincipalTag/installation}"
 
+// The alias patterns of the two kinds of key an edge installation uses. Each
+// is one string, shared with the boundaries of the roles that create the
+// keys, so the creating side and the using side cannot drift apart. A pattern
+// is matched against the alias names of a key (kms:ResourceAliases), not an
+// ARN.
+const (
+	// edgeSessionAlias holds the signing keys of the sites: one alias per key,
+	// under "alias/<vendor>/<customer>/edge/session/". The vendor is not a
+	// principal tag of the session role, so it is a wildcard here; the pin works
+	// together with the installation-tag match, which names the installation.
+	edgeSessionAlias = "alias/*/*/edge/session/*"
+	// edgeWrappingAlias is the one key-agreement key of an installation, outside
+	// the session alias space.
+	edgeWrappingAlias = "alias/*/*/edge/installation/wrapping"
+)
+
 // edgeProtectedTagKeys are the tag keys the access decision, or the naming of
 // the installation, rests on. The role may set none of them on a session.
 var edgeProtectedTagKeys = []string{"installation", "customer", "cluster", "component", "project"}
@@ -37,12 +53,30 @@ func ownInstallation() []policy.Condition {
 	}
 }
 
+// ownKeyOfKind adds to ownInstallation the floor on what kind of key it is: its
+// key spec and usage, and, as the alias pin works together with the
+// installation-tag match, an alias of the given pattern. A key with no alias
+// has an empty alias set, and ForAnyValue is false on an empty set, so an
+// unaliased key never matches.
+func ownKeyOfKind(spec, usage, alias string) []policy.Condition {
+	return append(ownInstallation(),
+		cond(condStringEquals, "kms:KeySpec", spec),
+		cond(condStringEquals, "kms:KeyUsage", usage),
+		cond("ForAnyValue:StringLike", "kms:ResourceAliases", alias),
+	)
+}
+
 // edgeInstallation is the boundary of an edge installation's role. It allows
 // two things, both on resources in the role's own account whose installation
 // tag equals the role's:
 //
-//   - the KMS actions that sign and verify a token's origin: Sign,
-//     GetPublicKey, DescribeKey and DeriveSharedSecret. No Decrypt, Encrypt,
+//   - the KMS actions of the service's two kinds of key, each on that kind
+//     only. Sign and GetPublicKey on a P-256 signing key under the session
+//     alias space; DeriveSharedSecret and GetPublicKey on the P-384
+//     key-agreement key under the wrapping alias (GetPublicKey reads its public
+//     half at start); DescribeKey on any key of the installation. A key of
+//     another type, or one with no alias or an alias outside the pattern, is
+//     refused even when it carries the installation tag. No Decrypt, Encrypt,
 //     ReEncrypt, GenerateDataKey or Verify: the service signs and publishes
 //     public halves, and agrees a key; it does not wrap or unwrap data;
 //   - the item actions of a DynamoDB table (reads by key and query, writes,
@@ -85,9 +119,18 @@ func ownInstallation() []policy.Condition {
 func (s *Spec) edgeInstallation() (string, error) {
 	return marshal(s.Names.EdgeInstallation, []policy.Statement{
 		{
-			Sid: "AllowKMSSignOwnInstallationKeys", Effect: allow,
-			Action:   []string{"kms:Sign", "kms:GetPublicKey", "kms:DescribeKey", "kms:DeriveSharedSecret"},
-			Resource: star(), Condition: ownInstallation(),
+			Sid: "AllowSignOwnSessionKeys", Effect: allow,
+			Action:   []string{"kms:Sign", "kms:GetPublicKey"},
+			Resource: star(), Condition: ownKeyOfKind("ECC_NIST_P256", "SIGN_VERIFY", edgeSessionAlias),
+		},
+		{
+			Sid: "AllowDeriveOwnWrappingKey", Effect: allow,
+			Action:   []string{"kms:DeriveSharedSecret", "kms:GetPublicKey"},
+			Resource: star(), Condition: ownKeyOfKind("ECC_NIST_P384", "KEY_AGREEMENT", edgeWrappingAlias),
+		},
+		{
+			Sid: "AllowDescribeOwnInstallationKeys", Effect: allow,
+			Action: []string{"kms:DescribeKey"}, Resource: star(), Condition: ownInstallation(),
 		},
 		{
 			// DynamoDB evaluates aws:ResourceTag on a table for its item actions, so

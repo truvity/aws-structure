@@ -66,16 +66,22 @@ func TestEdgeInstallationChangesNoOtherDocument(t *testing.T) {
 	}
 }
 
-// The boundary is an allowlist of two statements on the installation tag, each
+// The boundary is an allowlist of statements on the installation tag, each
 // guarded against an empty tag.
 func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *testing.T) {
 	doc := docs(t, edgeSpec())[edgeName]
 	st := statements(t, doc)
 
-	k := st["AllowKMSSignOwnInstallationKeys"]
-	wantKeys := []string{"kms:DeriveSharedSecret", "kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"}
-	if !slices.Equal(slices.Sorted(slices.Values(asList(k.Action))), wantKeys) {
-		t.Errorf("key actions %v, want exactly %v", asList(k.Action), wantKeys)
+	sign, derive, describe := st["AllowSignOwnSessionKeys"], st["AllowDeriveOwnWrappingKey"], st["AllowDescribeOwnInstallationKeys"]
+	for sid, want := range map[string][]string{
+		"sign":     {"kms:GetPublicKey", "kms:Sign"},
+		"derive":   {"kms:DeriveSharedSecret", "kms:GetPublicKey"},
+		"describe": {"kms:DescribeKey"},
+	} {
+		got := map[string]fullStatement{"sign": sign, "derive": derive, "describe": describe}[sid]
+		if !slices.Equal(slices.Sorted(slices.Values(asList(got.Action))), want) {
+			t.Errorf("%s actions %v, want exactly %v", sid, asList(got.Action), want)
+		}
 	}
 
 	d := st["AllowDynamoDBOwnInstallationTables"]
@@ -90,11 +96,20 @@ func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *te
 		t.Errorf("table statement reaches %v, want table/* (a table's indexes and streams included, gated by the table's tag; no stream action is allowed)", r)
 	}
 
-	for sid, s := range map[string]fullStatement{"keys": k, "tables": d} {
+	for sid, s := range map[string]fullStatement{"sign": sign, "derive": derive, "describe": describe, "tables": d} {
 		eq := s.Condition["StringEquals"]
-		if len(s.Condition) != 2 || len(eq) != 2 ||
-			eq["aws:ResourceTag/installation"] != "${aws:PrincipalTag/installation}" {
+		if eq["aws:ResourceTag/installation"] != "${aws:PrincipalTag/installation}" {
 			t.Errorf("%s: condition %v, want the installation tag match, the account match and the non-empty guard", sid, s.Condition)
+		}
+
+		// Only the key floors add conditions: key spec and usage, and an alias.
+		wantEq, wantOps := 2, 2
+		if sid == "sign" || sid == "derive" {
+			wantEq, wantOps = 4, 3
+		}
+
+		if len(eq) != wantEq || len(s.Condition) != wantOps {
+			t.Errorf("%s: condition %v, want %d StringEquals keys under %d operators", sid, s.Condition, wantEq, wantOps)
 		}
 
 		// The resource is in the principal's own account.
@@ -108,8 +123,8 @@ func TestEdgeInstallationAllowsOnlySigningKeysAndItemsOfItsOwnInstallation(t *te
 		}
 	}
 
-	if len(st) != 5 {
-		t.Errorf("%d statements, want the two allows and the three Denies", len(st))
+	if len(st) != 7 {
+		t.Errorf("%d statements, want the four allows and the three Denies", len(st))
 	}
 
 	if x := st["DenyIAM"]; x.Effect != "Deny" || !slices.Equal(asList(x.Action), []string{"iam:*"}) {
@@ -217,4 +232,72 @@ func TestEdgeInstallationTagDeniesStayOnItsOwnBoundary(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The session may sign only with its installation's P-256 signing keys under
+// the session alias space, and derive only with its P-384 key-agreement key
+// under the wrapping alias, whatever else carries the installation tag.
+func TestEdgeInstallationSessionKeyRequests(t *testing.T) {
+	doc := docs(t, edgeSpec())[edgeName]
+
+	// key is a request on a key of the session's own installation and account.
+	key := func(action string, kv ...any) request {
+		return call(action, keyARN, append([]any{
+			"aws:PrincipalTag/installation", instAcme,
+			"aws:ResourceTag/installation", instAcme,
+		}, kv...)...)
+	}
+	signing := func(action string, aliases ...string) request {
+		return key(action, "kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", aliases)
+	}
+	agreement := func(action string, aliases ...string) request {
+		return key(action, "kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT", "kms:ResourceAliases", aliases)
+	}
+
+	const (
+		sessionAlias  = "alias/v/c/edge/session/k"
+		wrappingAlias = "alias/v/c/edge/installation/wrapping"
+		otherAlias    = "alias/v/c/edge/other/k"
+	)
+
+	runChecks(t, doc, []check{
+		{"sign with a session signing key", signing("kms:Sign", sessionAlias), true, "AllowSignOwnSessionKeys"},
+		{"sign with a key that has a second alias outside the space", signing("kms:Sign", otherAlias, sessionAlias), true, "AllowSignOwnSessionKeys"},
+		{"read a session key's public half", signing("kms:GetPublicKey", sessionAlias), true, "AllowSignOwnSessionKeys"},
+		{"sign on an RSA key", key("kms:Sign", "kms:KeySpec", "RSA_2048", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+		{"sign with a P-256 key that has no alias", signing("kms:Sign"), false, ""},
+		{"sign with a key whose only alias is outside the session space", signing("kms:Sign", otherAlias), false, ""},
+		{"sign with the wrapping alias", signing("kms:Sign", wrappingAlias), false, ""},
+		{"sign with a P-256 key of another usage", key("kms:Sign", "kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "KEY_AGREEMENT", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+		{"sign with a P-384 key under the session alias", agreement("kms:Sign", sessionAlias), false, ""},
+		{"public key of an RSA key", key("kms:GetPublicKey", "kms:KeySpec", "RSA_2048", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+
+		{"derive with the wrapping key", agreement("kms:DeriveSharedSecret", wrappingAlias), true, "AllowDeriveOwnWrappingKey"},
+		{"read the wrapping key's public half at start", agreement("kms:GetPublicKey", wrappingAlias), true, "AllowDeriveOwnWrappingKey"},
+		{"derive with a P-384 key that has no alias", agreement("kms:DeriveSharedSecret"), false, ""},
+		{"public key of a P-384 key that has no alias", agreement("kms:GetPublicKey"), false, ""},
+		{"derive with a P-384 key under an alias outside the wrapping alias", agreement("kms:DeriveSharedSecret", sessionAlias), false, ""},
+		{"derive with a P-256 signing key", signing("kms:DeriveSharedSecret", sessionAlias), false, ""},
+		{"derive with a P-256 signing key under the wrapping alias", signing("kms:DeriveSharedSecret", wrappingAlias), false, ""},
+		{"derive with a P-384 key of usage SIGN_VERIFY", key("kms:DeriveSharedSecret", "kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{wrappingAlias}), false, ""},
+
+		{"describe any key of the installation", key("kms:DescribeKey", "kms:KeySpec", "RSA_2048"), true, "AllowDescribeOwnInstallationKeys"},
+		{"describe a key of another installation", call("kms:DescribeKey", keyARN, "aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", "other-edge-shop"), false, ""},
+
+		{"sign with a key of another installation", call("kms:Sign", keyARN,
+			"aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", "other-edge-shop",
+			"kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+		{"derive with a key of another installation", call("kms:DeriveSharedSecret", keyARN,
+			"aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", "other-edge-shop",
+			"kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT", "kms:ResourceAliases", []string{wrappingAlias}), false, ""},
+		{"sign with a key in another account", call("kms:Sign", keyARN,
+			"aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", instAcme, "aws:ResourceAccount", "elsewhere",
+			"kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+		{"derive with a key in another account", call("kms:DeriveSharedSecret", keyARN,
+			"aws:PrincipalTag/installation", instAcme, "aws:ResourceTag/installation", instAcme, "aws:ResourceAccount", "elsewhere",
+			"kms:KeySpec", "ECC_NIST_P384", "kms:KeyUsage", "KEY_AGREEMENT", "kms:ResourceAliases", []string{wrappingAlias}), false, ""},
+		{"sign with no installation tag on the principal", call("kms:Sign", keyARN,
+			"aws:ResourceTag/installation", instAcme,
+			"kms:KeySpec", "ECC_NIST_P256", "kms:KeyUsage", "SIGN_VERIFY", "kms:ResourceAliases", []string{sessionAlias}), false, ""},
+	})
 }
