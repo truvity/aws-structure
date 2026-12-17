@@ -216,6 +216,7 @@ type evalStatement struct {
 	Sid         string
 	Effect      string
 	Action      any
+	NotAction   any
 	Resource    any
 	NotResource any
 	Condition   map[string]map[string]any
@@ -229,6 +230,17 @@ func (s evalStatement) matches(t *testing.T, r request) bool {
 	for _, a := range asList(s.Action) {
 		if glob(a, r.action, true) {
 			hit = true
+		}
+	}
+
+	// NotAction matches every action the list does not name.
+	if s.NotAction != nil {
+		hit = true
+
+		for _, a := range asList(s.NotAction) {
+			if glob(a, r.action, true) {
+				hit = false
+			}
 		}
 	}
 
