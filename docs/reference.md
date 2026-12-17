@@ -1186,13 +1186,27 @@ The list is by name and path, never by tag, so a principal cannot move a role ou
 
 | Form | Added | Unchanged and already there |
 |---|---|---|
-| `Names.RoleDeployer`, `Names.Deploy`, `Names.ACKIAM` (legacy ACK IAM factory) | `DenyChangeProtectedRoles` (`iam:UpdateAssumeRolePolicy`, `PutRolePolicy`, `AttachRolePolicy`, `DetachRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`, `DeleteRolePermissionsBoundary`, `UpdateRole`, `UpdateRoleDescription`, `DeleteRole`, `TagRole`, `UntagRole`) and `DenyPassProtectedRoles` (`iam:PassRole`) | a created role needs one of the delegated boundaries (`DenyCreateOrChangeWithoutAllowedBoundary`, `DenyCreateWithoutAllowedBoundary`), and a boundary policy cannot be edited (`DenyBoundaryPolicyEdit`, on `Spec.Prefix` + `*`, which every boundary name starts with) |
+| `Names.RoleDeployer`, `Names.Deploy`, `Names.ACKIAM` (legacy ACK IAM factory) | `DenyChangeProtectedRoles` (`iam:UpdateAssumeRolePolicy`, `PutRolePolicy`, `AttachRolePolicy`, `DetachRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`, `DeleteRolePermissionsBoundary`, `UpdateRole`, `UpdateRoleDescription`, `DeleteRole`, `TagRole`, `UntagRole`, and `CreateRole`), `DenyPassProtectedRoles` (`iam:PassRole`) and, only when `Spec.ProtectedPolicies` is set, `DenyChangeProtectedPolicies` (below) | a created role needs one of the delegated boundaries (`DenyCreateOrChangeWithoutAllowedBoundary`, `DenyCreateWithoutAllowedBoundary`), and a boundary policy cannot be edited (`DenyBoundaryPolicyEdit`, on `Spec.Prefix` + `*`, which every boundary name starts with) |
 | `Names.CAPA` | `DenyPassProtectedRoles` | its `NotAction` deny of IAM writes, which leaves `iam:PassRole` and `iam:CreateServiceLinkedRole` |
 | `Names.EKSAutoNode` | `DenyAllIAMWrite`, the default boundary's: nodes need no IAM write and no `iam:PassRole` | reads |
 | every admin form (`Names.Admin`, `Names.RoleAdmin`, in every `OrgAdmin` mode) | nothing: byte for byte as before | |
 | the default, viewer and audit forms, the allow lists (ACK controllers, project and employee builders, workload, edge, extras) | nothing | they allow none of these actions on these roles, and tests hold it |
 
-The deny of `iam:CreateRole` stays with the boundary fences: a role that exists cannot be created again.
+`iam:CreateRole` is in the deny because a pattern may name a role that does not exist yet: a session that
+creates it first sets its trust and inherits what other policies grant that name, and the deny of
+`DeleteRole` would make that permanent.
+
+A protected role can carry a customer-managed policy, and rewriting that policy escalates the role without
+touching it. `Spec.ProtectedPolicies` lists such policies by the path and name part of a policy ARN (what
+follows `policy/`, no `arn:` prefix, `*` for any run), such as `pipeline-deployer-*-secrets-*`. When it is
+not empty, the three documents above add `DenyChangeProtectedPolicies`: `iam:CreatePolicyVersion`,
+`SetDefaultPolicyVersion`, `DeletePolicyVersion`, `DeletePolicy`, `CreatePolicy` (pre-creating a name),
+`TagPolicy` and `UntagPolicy` on those policies. nil adds no statement, and the documents are as before
+apart from `CreateRole`. `Validate` applies the rules of `ProtectedRoles` (an empty entry, a bad character, a
+bare `*`, a repeat) and also refuses an entry that matches a boundary policy of the Spec (the names under
+`Spec.Prefix`, and every name of the hierarchy), which `DenyBoundaryPolicyEdit` guards already.
+`Spec.ProtectedPolicyPatterns()` returns the ARN patterns.
+
 `OrgAdminManagement` still lets an admin session provision permission sets, because the admin forms do
 not carry these denies.
 

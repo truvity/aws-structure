@@ -177,6 +177,14 @@ type Spec struct {
 	// run, such as "pipeline-deployer-*". Optional: nil protects the built-ins
 	// only. Each entry grows three documents by about 60 characters.
 	ProtectedRoles []string
+	// ProtectedPolicies are customer-managed policy patterns of policies the
+	// same boundaries may not change, replace or pre-create: a protected role
+	// may carry one, and rewriting it would escalate the role without touching
+	// the role. Each is the path and name part of a policy ARN (what follows
+	// "policy/", no "arn:" prefix), with "*" for any run, such as
+	// "pipeline-deployer-*". It may not match a boundary policy of the Spec
+	// (DenyBoundaryPolicyEdit guards those). Optional: nil adds no statement.
+	ProtectedPolicies []string
 }
 
 // legacyNames returns the legacy generation by field name, in a stable order.
@@ -284,6 +292,7 @@ func (s *Spec) Validate() error {
 	}
 
 	errs = append(errs, s.validateProtectedRoles()...)
+	errs = append(errs, s.validateProtectedPolicies()...)
 	errs = append(errs, s.validateGrun()...)
 	errs = append(errs, s.validateExtras()...)
 	errs = append(errs, s.validateCDKBootstraps()...)
@@ -587,6 +596,8 @@ const (
 	sidDenyChangeProtectedRoles = "DenyChangeProtectedRoles"
 	sidDenyPassProtectedRoles   = "DenyPassProtectedRoles"
 
+	sidDenyChangeProtectedPolicies = "DenyChangeProtectedPolicies"
+
 	actionCreateRole        = "iam:CreateRole"
 	actionPutRoleBoundary   = "iam:PutRolePermissionsBoundary"
 	actionCreateUser        = "iam:CreateUser"
@@ -713,19 +724,103 @@ func (s *Spec) validateProtectedRoles() []error {
 // IAMFullAccess, the ACK IAM controller of the legacy shape) could otherwise
 // rewrite the trust or the policy of an administrator role and become one.
 //
-// iam:CreateRole is not listed: a role that exists cannot be created again, and
-// the boundaries that may create a role fence it by the boundary it carries.
+// iam:CreateRole is listed because a pattern may name a role that does not
+// exist yet: a session that creates it first sets its trust and inherits what
+// other policies grant that name, and the deny of DeleteRole would make it
+// permanent.
 func (s *Spec) denyChangeProtectedRoles() policy.Statement {
 	return policy.Statement{
 		Sid:    sidDenyChangeProtectedRoles,
 		Effect: deny,
 		Action: []string{
-			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy",
+			"iam:AttachRolePolicy", actionCreateRole, "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy",
 			"iam:DetachRolePolicy", actionPutRoleBoundary, "iam:PutRolePolicy", "iam:TagRole", "iam:UntagRole",
 			"iam:UpdateAssumeRolePolicy", "iam:UpdateRole", "iam:UpdateRoleDescription",
 		},
 		Resource: s.ProtectedRolePatterns(),
 	}
+}
+
+// ProtectedPolicyPatterns returns the ARN patterns of the protected
+// customer-managed policies of the Spec (Spec.ProtectedPolicies), as a fresh
+// slice; nil when there are none.
+func (s *Spec) ProtectedPolicyPatterns() []string {
+	if len(s.ProtectedPolicies) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(s.ProtectedPolicies))
+	for _, n := range s.ProtectedPolicies {
+		out = append(out, fmt.Sprintf("arn:%s:iam::*:policy/%s", s.Partition, n))
+	}
+
+	return out
+}
+
+// validateProtectedPolicies checks Spec.ProtectedPolicies by the rules of
+// ProtectedRoles, and refuses an entry that matches a boundary policy of the
+// Spec (DenyBoundaryPolicyEdit guards those).
+func (s *Spec) validateProtectedPolicies() []error {
+	var errs []error
+
+	boundaries := []string{s.Prefix + "x"}
+	for n := range s.builtinNames() {
+		boundaries = append(boundaries, n)
+	}
+
+	for _, e := range s.hierarchy() {
+		boundaries = append(boundaries, e.Name)
+	}
+
+	seen := map[string]bool{}
+
+	for i, n := range s.ProtectedPolicies {
+		switch {
+		case n == "":
+			errs = append(errs, fmt.Errorf("spec: ProtectedPolicies[%d] is empty", i))
+		case !protectedRoleNameRE.MatchString(n):
+			errs = append(errs, fmt.Errorf(
+				"spec: ProtectedPolicies[%d] %q is not a policy path and name: use letters, digits, + = , . @ _ - / and * only, with no \"arn:\" prefix", i, n))
+		case strings.Trim(n, "*/") == "":
+			errs = append(errs, fmt.Errorf("spec: ProtectedPolicies[%d] %q names every policy: it needs a literal part", i, n))
+		case seen[n]:
+			errs = append(errs, fmt.Errorf("spec: ProtectedPolicies[%d] %q repeats an earlier entry", i, n))
+		case slices.ContainsFunc(boundaries, func(b string) bool { return globMatch(n, b) }):
+			errs = append(errs, fmt.Errorf(
+				"spec: ProtectedPolicies[%d] %q matches a boundary policy (names under %q): DenyBoundaryPolicyEdit guards those", i, n, s.Prefix))
+		}
+
+		seen[n] = true
+	}
+
+	return errs
+}
+
+// denyChangeProtectedPolicies denies changing, replacing or pre-creating the
+// protected customer-managed policies. A protected role may carry one, and
+// rewriting the policy would escalate the role without touching it.
+func (s *Spec) denyChangeProtectedPolicies() policy.Statement {
+	return policy.Statement{
+		Sid:    sidDenyChangeProtectedPolicies,
+		Effect: deny,
+		Action: []string{
+			"iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion",
+			"iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy",
+		},
+		Resource: s.ProtectedPolicyPatterns(),
+	}
+}
+
+// denyProtected is the statements of the boundaries that write IAM and are not
+// admin boundaries: no change of a protected role, no pass of one, and, when the
+// Spec lists protected policies, no change of those.
+func (s *Spec) denyProtected() []policy.Statement {
+	out := []policy.Statement{s.denyChangeProtectedRoles(), s.denyPassProtectedRoles()}
+	if len(s.ProtectedPolicies) > 0 {
+		out = append(out, s.denyChangeProtectedPolicies())
+	}
+
+	return out
 }
 
 // denyPassProtectedRoles denies passing a protected role to a service, which
@@ -896,14 +991,14 @@ func (s *Spec) viewer() (string, error) {
 // one of its delegated boundaries, and it may not change or pass a protected
 // role (ProtectedRolePatterns).
 func (s *Spec) ackIAM() (string, error) {
-	return marshal(s.Names.ACKIAM, []policy.Statement{
+	stmts := []policy.Statement{
 		allowAll(),
 		denyWithoutBoundary("DenyCreateWithoutAllowedBoundary", s.DelegateARNs(s.Names.ACKIAM)),
 		s.denyBoundaryEdit(),
 		noBoundaryDelete(),
-		s.denyChangeProtectedRoles(),
-		s.denyPassProtectedRoles(),
-	})
+	}
+
+	return marshal(s.Names.ACKIAM, append(stmts, s.denyProtected()...))
 }
 
 // capa allows everything plus the IAM actions provisioning needs, with NotAction:
@@ -935,7 +1030,7 @@ func (s *Spec) eksAutoNode() (string, error) {
 }
 
 func (s *Spec) deploy() (string, error) {
-	return marshal(s.Names.Deploy, []policy.Statement{
+	stmts := []policy.Statement{
 		allowAll(),
 		{
 			Sid: "DenyCreateRoleWithoutProjectTag", Effect: deny, Action: []string{actionCreateRole}, Resource: star(),
@@ -948,9 +1043,9 @@ func (s *Spec) deploy() (string, error) {
 		denyWithoutBoundary("DenyCreateOrChangeWithoutAllowedBoundary", s.DelegateARNs(s.Names.Deploy)),
 		s.denyBoundaryEdit(),
 		noBoundaryDelete(),
-		s.denyChangeProtectedRoles(),
-		s.denyPassProtectedRoles(),
-	})
+	}
+
+	return marshal(s.Names.Deploy, append(stmts, s.denyProtected()...))
 }
 
 // project restricts every resource access to the principal's own project, by
