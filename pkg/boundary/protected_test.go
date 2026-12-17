@@ -1050,3 +1050,80 @@ func TestProtectedPoliciesAreValidated(t *testing.T) {
 		t.Error("Policies rendered a Spec whose ProtectedPolicies is \"*\"")
 	}
 }
+
+// The ACK IAM controller manages the roles that carry ACK's namespace tag with
+// the Spec's ACK.IAMNamespace. It cannot put that tag on a protected role that
+// does not carry it, nor take it off one: the tag would otherwise bring the
+// protected role into the controller's scope. A slug role that already carries
+// the tag is the control: there the controller may tag.
+func TestACKIAMControllerCannotTagAProtectedRoleIntoItsScope(t *testing.T) {
+	const nsTag = "services.k8s.aws/namespace"
+
+	for form, f := range allProtectedForms() {
+		s := protectedSpec(f.mode, f.legacyNames)
+		ns := s.ACK.IAMNamespace
+		slug := s.ACK.IAMRoleSlugs[0]
+
+		doc, ok := docs(t, s)[s.Names.ACKControllerIAM]
+		if !ok {
+			t.Fatalf("%s: no document %s", form, s.Names.ACKControllerIAM)
+		}
+
+		// No allow-all: no Allow names every action on every resource.
+		for sid, st := range statements(t, doc) {
+			if st.Effect == "Allow" && slices.Contains(asList(st.Action), "*") && slices.Contains(asList(st.Resource), "*") {
+				t.Errorf("%s: %s allows every action on every resource", form, sid)
+			}
+		}
+
+		// A protected role whose name is also in the controller's slug scope: for
+		// it only the tag condition stands between the controller and the role.
+		inScope := "arn:part:iam::acct:role/devel-" + slug + "-breakglass"
+		if !slices.ContainsFunc(s.ProtectedRolePatterns(), func(p string) bool {
+			return glob(strings.Replace(p, "iam::*:", "iam::acct:", 1), inScope, false)
+		}) {
+			t.Fatalf("%s: %s is not protected", form, inScope)
+		}
+
+		if !glob("arn:part:iam::acct:role/*-"+slug+"-*", inScope, false) {
+			t.Fatalf("%s: %s is not in the slug scope", form, inScope)
+		}
+
+		for _, role := range append(protectedSamples(s), inScope) {
+			tag := []any{"aws:RequestTag/" + nsTag, ns, "aws:TagKeys", []string{nsTag}}
+
+			for name, req := range map[string]request{
+				"TagRole, the role untagged":          call("iam:TagRole", role, tag...),
+				"TagRole, the role in another ns":     call("iam:TagRole", role, append(tag, "aws:ResourceTag/"+nsTag, "other-ns")...),
+				"UntagRole, the role untagged":        call("iam:UntagRole", role, "aws:TagKeys", []string{nsTag}),
+				"UntagRole, the role in another ns":   call("iam:UntagRole", role, "aws:TagKeys", []string{nsTag}, "aws:ResourceTag/"+nsTag, "other-ns"),
+				"PutRolePolicy, the role untagged":    call("iam:PutRolePolicy", role),
+				"PutRolePolicy, the role in other ns": call("iam:PutRolePolicy", role, "aws:ResourceTag/"+nsTag, "other-ns"),
+			} {
+				if allowed, by := evaluate(t, doc, req); allowed {
+					t.Errorf("%s: %s allows %s on %s (by %s)", form, s.Names.ACKControllerIAM, name, role, by)
+				}
+			}
+		}
+
+		// The control: a slug role the controller manages, already tagged.
+		owned := "arn:part:iam::acct:role/devel-" + slug + "-app"
+		runChecks(t, doc, []check{
+			{
+				name: form + " TagRole on an owned slug role",
+				req: call("iam:TagRole", owned, "aws:ResourceTag/"+nsTag, ns,
+					"aws:RequestTag/"+nsTag, ns, "aws:TagKeys", []string{nsTag}),
+				allow: true, by: "AllowManageManagedRole",
+			},
+			{
+				name:  form + " UntagRole on an owned slug role",
+				req:   call("iam:UntagRole", owned, "aws:ResourceTag/"+nsTag, ns, "aws:TagKeys", []string{nsTag}),
+				allow: true, by: "AllowManageManagedRole",
+			},
+			{
+				name: form + " TagRole on an untagged slug role",
+				req:  call("iam:TagRole", owned, "aws:RequestTag/"+nsTag, ns, "aws:TagKeys", []string{nsTag}),
+			},
+		})
+	}
+}
