@@ -11,7 +11,8 @@ import (
 // "cluster" tags and one of its delegated boundaries) plus, in the final form,
 // a name rule: a role is named "<cluster>-<project>.<name>" from its own
 // request tags. LegacyProjectNames renders the transition form without the
-// name rule.
+// name rule. Like the legacy deploy boundary it may not change or pass a
+// protected role (ProtectedRolePatterns).
 func (s *Spec) roleDeployer() (string, error) {
 	stmts := []policy.Statement{
 		allowAll(),
@@ -36,6 +37,8 @@ func (s *Spec) roleDeployer() (string, error) {
 		denyWithoutBoundary("DenyCreateOrChangeWithoutAllowedBoundary", s.DelegateARNs(s.Names.RoleDeployer)),
 		s.denyBoundaryEdit(),
 		noBoundaryDelete(),
+		s.denyChangeProtectedRoles(),
+		s.denyPassProtectedRoles(),
 	)
 
 	return marshal(s.Names.RoleDeployer, stmts)

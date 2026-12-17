@@ -9,16 +9,32 @@
 //     editing or deleting any boundary, removing a boundary, and a short list
 //     of destructive actions and the state buckets.
 //   - Deploy: everything, but a created role needs "project" and "cluster"
-//     tags and one of its delegated boundaries; boundaries cannot be edited.
+//     tags and one of its delegated boundaries; boundaries cannot be edited;
+//     the protected roles cannot be changed or passed (see below).
 //   - Default (and the deprecated Viewer, the same document): everything
 //     except IAM writes. For service roles that need no IAM writes.
 //   - Audit: the default plus a destructive-action and state-bucket deny.
 //   - Project: only resources tagged or named for the principal's own project
 //     (SSM, Secrets Manager, KMS, S3); no IAM at all.
 //   - ACKIAM: an "IAM role factory": everything, but a role it creates must
-//     carry one of its delegated boundaries.
+//     carry one of its delegated boundaries, and the protected roles cannot be
+//     changed or passed.
 //   - CAPA and EKSAutoNode: infrastructure provisioners; CAPA may pass roles
-//     and create service-linked roles, EKS Auto Mode's roles are allow-all.
+//     (not the protected ones) and create service-linked roles. EKS Auto Mode's
+//     roles are everything except IAM writes: a node needs none.
+//
+// The protected roles (Spec.ProtectedRolePatterns) are the roles that carry
+// administrator access to an account or are the way back into it: the
+// built-ins (BuiltinProtectedRolePatterns), which are the permission-set roles
+// of Identity Center, the organization access role, the Control Tower and
+// StackSets roles and break-glass roles, and the deployer and broker roles of
+// the caller's own pipelines, which it lists in Spec.ProtectedRoles. A
+// principal that may write IAM but is not an administrator could otherwise
+// rewrite one of them and become one, so the deployer, the legacy ACK IAM
+// factory (ACKIAM) and the role deployer deny changing and passing them, and
+// CAPA denies passing them. The list is by name and path, never by tag. The
+// admin boundaries do not carry these denies: their holder is an administrator
+// by design, and they keep their own deny of the permission-set roles.
 //
 // A second generation of shapes, named by the role, controller and project
 // fields of Names, replaces them; both may be rendered together while an

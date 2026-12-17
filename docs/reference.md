@@ -1155,6 +1155,51 @@ use `OrgAdminMember`.
 
 `pkg/preflight` has no guard on a boundary policy or an inline policy: both are in-place updates, so a
 management-variant update needs no waiver. Replacing a permission set is still refused.
+
+### Protected roles: what the non-admin boundaries may not change or pass
+
+The admin forms deny changing the permission-set roles (`DenyChangePermissionsSetsRoles` above) because
+their holder is an administrator anyway. A principal under another boundary that holds IAM write
+permissions (a deployer permission set with `IAMFullAccess`, the legacy ACK IAM factory) is not, and an
+allow-all boundary lets it rewrite the trust or the policy of an administrator role, or hand such a role to
+a service, and so become an administrator. These forms therefore deny both, for the roles of
+`Spec.ProtectedRolePatterns()`:
+
+| Protected role (`role/...`) | What it is |
+|---|---|
+| `aws-reserved/*` | the permission-set roles of Identity Center, the admin set's among them |
+| `OrganizationAccountAccessRole` | the access role of the organization |
+| `AWSControlTowerExecution`, `aws-controltower-*` | Control Tower |
+| `AWSCloudFormationStackSetExecutionRole`, `stacksets-exec-*` | CloudFormation StackSets execution |
+| `*breakglass*`, `*break-glass*` | break-glass roles |
+| `Spec.ProtectedRoles` | the roles the consumer lists itself: the deployer and broker roles of its own pipelines |
+
+The built-ins are `boundary.BuiltinProtectedRolePatterns(partition)`; `Spec.ProtectedRolePatterns()` returns
+them followed by `Spec.ProtectedRoles`, which is what the documents carry. An entry of `ProtectedRoles` is
+the path and name part of a role ARN (what follows `role/`, no `arn:` prefix, `*` for any run), such as
+`pipeline-deployer-*`. `Validate` refuses an empty entry, characters outside IAM's role-path set and `*`, an
+entry with no literal part (`*`, `*/*`), which would protect every role and stop all provisioning, and a
+repeat of another entry or of a built-in. nil protects the built-ins only. Each entry adds about 60
+characters to each of the three documents that carry the list.
+
+The list is by name and path, never by tag, so a principal cannot move a role out of it by tagging it.
+
+| Form | Added | Unchanged and already there |
+|---|---|---|
+| `Names.RoleDeployer`, `Names.Deploy`, `Names.ACKIAM` (legacy ACK IAM factory) | `DenyChangeProtectedRoles` (`iam:UpdateAssumeRolePolicy`, `PutRolePolicy`, `AttachRolePolicy`, `DetachRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`, `DeleteRolePermissionsBoundary`, `UpdateRole`, `UpdateRoleDescription`, `DeleteRole`, `TagRole`, `UntagRole`) and `DenyPassProtectedRoles` (`iam:PassRole`) | a created role needs one of the delegated boundaries (`DenyCreateOrChangeWithoutAllowedBoundary`, `DenyCreateWithoutAllowedBoundary`), and a boundary policy cannot be edited (`DenyBoundaryPolicyEdit`, on `Spec.Prefix` + `*`, which every boundary name starts with) |
+| `Names.CAPA` | `DenyPassProtectedRoles` | its `NotAction` deny of IAM writes, which leaves `iam:PassRole` and `iam:CreateServiceLinkedRole` |
+| `Names.EKSAutoNode` | `DenyAllIAMWrite`, the default boundary's: nodes need no IAM write and no `iam:PassRole` | reads |
+| every admin form (`Names.Admin`, `Names.RoleAdmin`, in every `OrgAdmin` mode) | nothing: byte for byte as before | |
+| the default, viewer and audit forms, the allow lists (ACK controllers, project and employee builders, workload, edge, extras) | nothing | they allow none of these actions on these roles, and tests hold it |
+
+The deny of `iam:CreateRole` stays with the boundary fences: a role that exists cannot be created again.
+`OrgAdminManagement` still lets an admin session provision permission sets, because the admin forms do
+not carry these denies.
+
+A test reads the library's own source for role names that carry administrator access (the organization
+access role, the StackSets execution role, the permission-set roles, break-glass) and fails until each is
+matched by the built-ins, so a new strong role name cannot be forgotten.
+
 ## `pkg/fleet`
 
 `fleet.Fleet{...}` with `Providers(ctx, prefix, regions)` (`<prefix>-<account>-<region>`),

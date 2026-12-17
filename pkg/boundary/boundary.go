@@ -3,6 +3,7 @@ package boundary
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -168,6 +169,14 @@ type Spec struct {
 	// Extra whose Accounts is set and does not name it is left out, with its
 	// edges. Empty renders every Extra, whatever its Accounts.
 	Account string
+	// ProtectedRoles are role-name patterns, beside the built-in ones
+	// (BuiltinProtectedRolePatterns), of roles the boundaries that write IAM
+	// without being admin boundaries may not change or pass: the deployer and
+	// broker roles of the caller's own pipelines. Each is the path and name part
+	// of a role ARN (what follows "role/", no "arn:" prefix), with "*" for any
+	// run, such as "pipeline-deployer-*". Optional: nil protects the built-ins
+	// only. Each entry grows three documents by about 60 characters.
+	ProtectedRoles []string
 }
 
 // legacyNames returns the legacy generation by field name, in a stable order.
@@ -274,6 +283,7 @@ func (s *Spec) Validate() error {
 		}
 	}
 
+	errs = append(errs, s.validateProtectedRoles()...)
 	errs = append(errs, s.validateGrun()...)
 	errs = append(errs, s.validateExtras()...)
 	errs = append(errs, s.validateCDKBootstraps()...)
@@ -574,6 +584,9 @@ const (
 	sidDenyBoundaryEdit = "DenyBoundaryPolicyEdit"
 	sidNoBoundaryDelete = "NoBoundaryDelete"
 
+	sidDenyChangeProtectedRoles = "DenyChangeProtectedRoles"
+	sidDenyPassProtectedRoles   = "DenyPassProtectedRoles"
+
 	actionCreateRole        = "iam:CreateRole"
 	actionPutRoleBoundary   = "iam:PutRolePermissionsBoundary"
 	actionCreateUser        = "iam:CreateUser"
@@ -599,6 +612,137 @@ func condList(operator, key string, values []string) policy.Condition {
 
 func allowAll() policy.Statement {
 	return policy.Statement{Sid: sidAllowAll, Effect: allow, Action: star(), Resource: star()}
+}
+
+// builtinProtectedRoleNames are the role-name patterns (after "role/", so a path
+// is part of the pattern) of the roles AWS and the organization make. See
+// BuiltinProtectedRolePatterns.
+var builtinProtectedRoleNames = []string{
+	"aws-reserved/*",
+	"OrganizationAccountAccessRole",
+	"AWSControlTowerExecution",
+	"aws-controltower-*",
+	"AWSCloudFormationStackSetExecutionRole",
+	"stacksets-exec-*",
+	"*breakglass*",
+	"*break-glass*",
+}
+
+func protectedARNs(partition string, names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, fmt.Sprintf("arn:%s:iam::*:role/%s", partition, n))
+	}
+
+	return out
+}
+
+// BuiltinProtectedRolePatterns returns the ARN patterns of the protected roles
+// every Spec has, in a partition: the roles that carry, or can mint,
+// administrator access to an account, or are the way back into it, and that AWS
+// or the organization make. They are named by name and path, never by a tag, so
+// no principal can move a role out of the list by tagging it.
+//
+//   - the roles Identity Center reserves for permission sets (path
+//     /aws-reserved/), the administrator set's among them;
+//   - the access role of the organization, the Control Tower roles and the
+//     StackSets execution roles;
+//   - the break-glass roles, by name.
+//
+// The deployer and broker roles of the consumer's own pipelines are not in it:
+// they are named by the consumer in Spec.ProtectedRoles, and Spec.ProtectedRolePatterns
+// returns both.
+func BuiltinProtectedRolePatterns(partition string) []string {
+	return protectedARNs(partition, builtinProtectedRoleNames)
+}
+
+// ProtectedRolePatterns returns the ARN patterns of the protected roles of the
+// Spec: the built-ins (BuiltinProtectedRolePatterns) then Spec.ProtectedRoles.
+//
+// Every boundary that has an allow-all grant and may write IAM without being an
+// admin boundary (the deployer, the legacy ACK IAM factory) denies changing
+// these roles (DenyChangeProtectedRoles) and passing them; the CAPA boundary
+// denies passing them. The admin boundaries do not use the list: they are
+// administrators by design and keep their own deny of the permission-set
+// roles. The allow-list boundaries never allow these roles; a test holds
+// that.
+//
+// The list is the single source of both the documents and their tests. A role
+// of the same name outside this list is not protected; the library's own
+// strong role names are checked against the built-ins by a test.
+func (s *Spec) ProtectedRolePatterns() []string {
+	return protectedARNs(s.Partition, append(slices.Clone(builtinProtectedRoleNames), s.ProtectedRoles...))
+}
+
+var protectedRoleNameRE = regexp.MustCompile(`^[A-Za-z0-9+=,.@_/*-]+$`)
+
+// validateProtectedRoles checks Spec.ProtectedRoles: each entry is the path and
+// name part of a role ARN in IAM's character set with "*", with at least one
+// character that is not "*" or "/" (a bare "*" would protect every role and
+// stop all provisioning), and none repeats another or a built-in.
+func (s *Spec) validateProtectedRoles() []error {
+	var errs []error
+
+	seen := map[string]bool{}
+	for _, n := range builtinProtectedRoleNames {
+		seen[n] = true
+	}
+
+	for i, n := range s.ProtectedRoles {
+		switch {
+		case n == "":
+			errs = append(errs, fmt.Errorf("spec: ProtectedRoles[%d] is empty", i))
+		case !protectedRoleNameRE.MatchString(n):
+			errs = append(errs, fmt.Errorf(
+				"spec: ProtectedRoles[%d] %q is not a role path and name: use letters, digits, + = , . @ _ - / and * only, with no \"arn:\" prefix", i, n))
+		case strings.Trim(n, "*/") == "":
+			errs = append(errs, fmt.Errorf("spec: ProtectedRoles[%d] %q names every role: it needs a literal part", i, n))
+		case seen[n]:
+			errs = append(errs, fmt.Errorf("spec: ProtectedRoles[%d] %q repeats a built-in or an earlier entry", i, n))
+		}
+
+		seen[n] = true
+	}
+
+	return errs
+}
+
+// denyChangeProtectedRoles denies every action that changes a role, or its
+// trust, permissions, boundary or tags, on the protected roles. A principal
+// that holds IAM write permissions (a deployer permission set with
+// IAMFullAccess, the ACK IAM controller of the legacy shape) could otherwise
+// rewrite the trust or the policy of an administrator role and become one.
+//
+// iam:CreateRole is not listed: a role that exists cannot be created again, and
+// the boundaries that may create a role fence it by the boundary it carries.
+func (s *Spec) denyChangeProtectedRoles() policy.Statement {
+	return policy.Statement{
+		Sid:    sidDenyChangeProtectedRoles,
+		Effect: deny,
+		Action: []string{
+			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy",
+			"iam:DetachRolePolicy", actionPutRoleBoundary, "iam:PutRolePolicy", "iam:TagRole", "iam:UntagRole",
+			"iam:UpdateAssumeRolePolicy", "iam:UpdateRole", "iam:UpdateRoleDescription",
+		},
+		Resource: s.ProtectedRolePatterns(),
+	}
+}
+
+// denyPassProtectedRoles denies passing a protected role to a service, which
+// would run a service with the role's permissions.
+func (s *Spec) denyPassProtectedRoles() policy.Statement {
+	return policy.Statement{
+		Sid:      sidDenyPassProtectedRoles,
+		Effect:   deny,
+		Action:   []string{"iam:PassRole"},
+		Resource: s.ProtectedRolePatterns(),
+	}
+}
+
+// denyAllIAMWrite is the deny of every IAM write, a PassRole among them. Reads
+// stay allowed.
+func denyAllIAMWrite() policy.Statement {
+	return policy.Statement{Sid: "DenyAllIAMWrite", Effect: deny, Action: iamWriteDenied, Resource: star()}
 }
 
 // guardDenyBoundaryEdit is the statement that stops any edit of a boundary
@@ -744,22 +888,28 @@ func (s *Spec) adminAs(name string) (string, error) {
 func (s *Spec) viewer() (string, error) {
 	return marshal(s.Names.Default, []policy.Statement{
 		allowAll(),
-		{Sid: "DenyAllIAMWrite", Effect: deny, Action: iamWriteDenied, Resource: star()},
+		denyAllIAMWrite(),
 	})
 }
 
+// ackIAM is an IAM role factory: everything, but a role it creates must carry
+// one of its delegated boundaries, and it may not change or pass a protected
+// role (ProtectedRolePatterns).
 func (s *Spec) ackIAM() (string, error) {
 	return marshal(s.Names.ACKIAM, []policy.Statement{
 		allowAll(),
 		denyWithoutBoundary("DenyCreateWithoutAllowedBoundary", s.DelegateARNs(s.Names.ACKIAM)),
 		s.denyBoundaryEdit(),
 		noBoundaryDelete(),
+		s.denyChangeProtectedRoles(),
+		s.denyPassProtectedRoles(),
 	})
 }
 
 // capa allows everything plus the IAM actions provisioning needs, with NotAction:
 // an explicit Deny always wins over an Allow, so exceptions are carved out of
-// the deny instead of allowed separately.
+// the deny instead of allowed separately. It may pass roles, but not a
+// protected role (ProtectedRolePatterns).
 func (s *Spec) capa() (string, error) {
 	return marshal(s.Names.CAPA, []policy.Statement{
 		allowAll(),
@@ -772,11 +922,16 @@ func (s *Spec) capa() (string, error) {
 			},
 			Resource: []string{fmt.Sprintf("arn:%s:iam::*:*", s.Partition)},
 		},
+		s.denyPassProtectedRoles(),
 	})
 }
 
+// eksAutoNode is the boundary of EKS Auto Mode's roles: everything except IAM
+// writes. A node needs no IAM write and no iam:PassRole, and DenyAllIAMWrite,
+// the default boundary's statement, denies both (iam:Pass*), so a node cannot
+// change or pass any role.
 func (s *Spec) eksAutoNode() (string, error) {
-	return marshal(s.Names.EKSAutoNode, []policy.Statement{allowAll()})
+	return marshal(s.Names.EKSAutoNode, []policy.Statement{allowAll(), denyAllIAMWrite()})
 }
 
 func (s *Spec) deploy() (string, error) {
@@ -793,6 +948,8 @@ func (s *Spec) deploy() (string, error) {
 		denyWithoutBoundary("DenyCreateOrChangeWithoutAllowedBoundary", s.DelegateARNs(s.Names.Deploy)),
 		s.denyBoundaryEdit(),
 		noBoundaryDelete(),
+		s.denyChangeProtectedRoles(),
+		s.denyPassProtectedRoles(),
 	})
 }
 
@@ -829,7 +986,7 @@ func (s *Spec) roleAuditor() (string, error) { return s.auditAs(s.Names.RoleAudi
 func (s *Spec) auditAs(name string) (string, error) {
 	return marshal(name, []policy.Statement{
 		allowAll(),
-		{Sid: "DenyAllIAMWrite", Effect: deny, Action: iamWriteDenied, Resource: star()},
+		denyAllIAMWrite(),
 		{Sid: "DenyDestructiveActions", Effect: deny, Action: destructiveActions, Resource: star()},
 		{
 			Sid: "DenyDeletePulumiStateBuckets", Effect: deny, Action: []string{"s3:DeleteBucket"},
@@ -932,8 +1089,5 @@ func (s *Spec) denyPermissionSetRoleResources() []string {
 		return []string{serviceLinked}
 	}
 
-	return []string{
-		fmt.Sprintf("arn:%s:iam::*:role/aws-reserved/sso.amazonaws.com/*", s.Partition),
-		serviceLinked,
-	}
+	return []string{fmt.Sprintf("arn:%s:iam::*:role/aws-reserved/sso.amazonaws.com/*", s.Partition), serviceLinked}
 }

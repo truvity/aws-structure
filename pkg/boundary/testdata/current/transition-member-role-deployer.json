@@ -70,6 +70,49 @@
         "iam:DeleteUserPermissionsBoundary"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyChangeProtectedRoles",
+      "Effect": "Deny",
+      "Action": [
+        "iam:AttachRolePolicy",
+        "iam:DeleteRole",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription"
+      ],
+      "Resource": [
+        "arn:part:iam::*:role/aws-reserved/*",
+        "arn:part:iam::*:role/OrganizationAccountAccessRole",
+        "arn:part:iam::*:role/AWSControlTowerExecution",
+        "arn:part:iam::*:role/aws-controltower-*",
+        "arn:part:iam::*:role/AWSCloudFormationStackSetExecutionRole",
+        "arn:part:iam::*:role/stacksets-exec-*",
+        "arn:part:iam::*:role/*breakglass*",
+        "arn:part:iam::*:role/*break-glass*"
+      ]
+    },
+    {
+      "Sid": "DenyPassProtectedRoles",
+      "Effect": "Deny",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:part:iam::*:role/aws-reserved/*",
+        "arn:part:iam::*:role/OrganizationAccountAccessRole",
+        "arn:part:iam::*:role/AWSControlTowerExecution",
+        "arn:part:iam::*:role/aws-controltower-*",
+        "arn:part:iam::*:role/AWSCloudFormationStackSetExecutionRole",
+        "arn:part:iam::*:role/stacksets-exec-*",
+        "arn:part:iam::*:role/*breakglass*",
+        "arn:part:iam::*:role/*break-glass*"
+      ]
     }
   ]
 }
