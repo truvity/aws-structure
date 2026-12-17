@@ -26,6 +26,7 @@ const (
 	sidChangeProtected = "DenyChangeProtectedRoles"
 	sidPassProtected   = "DenyPassProtectedRoles"
 	sidBoundaryEdit    = "DenyBoundaryPolicyEdit"
+	sidChangePolicies  = "DenyChangeProtectedPolicies"
 )
 
 // roleChangeActions are the actions DenyChangeProtectedRoles denies.
@@ -33,7 +34,19 @@ var roleChangeActions = []string{
 	"iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
 	"iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary",
 	"iam:UpdateRole", "iam:UpdateRoleDescription", "iam:DeleteRole", "iam:TagRole", "iam:UntagRole",
+	// A pattern may name a role that does not exist yet: pre-creating it is a change.
+	"iam:CreateRole",
 }
+
+// policyChangeActions are the actions DenyChangeProtectedPolicies denies.
+var policyChangeActions = []string{
+	"iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicyVersion", "iam:DeletePolicy",
+	"iam:CreatePolicy", "iam:TagPolicy", "iam:UntagPolicy",
+}
+
+// protectedPolicyExtras are the customer-managed policies an estate protects,
+// by neutral example names.
+var protectedPolicyExtras = []string{"pipeline-deployer-*-secrets-*", "secret-reader-*-policy-*"}
 
 // protectedExtras are the roles an estate protects beside the built-in ones:
 // the deployer and broker roles of its own pipelines, by neutral example names.
@@ -47,6 +60,7 @@ func protectedSpec(mode boundary.OrgAdminMode, legacyNames bool) boundary.Spec {
 	s.OrgAdmin = mode
 	s.LegacyProjectNames = legacyNames
 	s.ProtectedRoles = slices.Clone(protectedExtras)
+	s.ProtectedPolicies = slices.Clone(protectedPolicyExtras)
 
 	return s
 }
@@ -375,6 +389,10 @@ func TestProtectedRolesLeaveOrdinaryWorkAlone(t *testing.T) {
 					name: form + " " + name + " CreateRole under the allowed boundary",
 					req:  call("iam:CreateRole", project, ctx...), allow: true,
 				},
+				{
+					name: form + " " + name + " CreateRole of an ordinary name the final form's name rule allows",
+					req:  call("iam:CreateRole", "arn:part:iam::acct:role/devel-acme.worker", ctx...), allow: true,
+				},
 			})
 		}
 
@@ -411,13 +429,17 @@ func TestProtectedRoleStatementsAreInTheProvisionersOnly(t *testing.T) {
 			if _, ok := sts[sidPassProtected]; ok != slices.Contains(passIn, name) {
 				t.Errorf("%s %s: %s present = %v", form, name, sidPassProtected, ok)
 			}
+
+			// protectedSpec lists protected policies: the three forms carry the statement.
+			if _, ok := sts[sidChangePolicies]; ok != slices.Contains(changeIn, name) {
+				t.Errorf("%s %s: %s present = %v", form, name, sidChangePolicies, ok)
+			}
 		}
 	}
 }
 
-// The change statement denies the actions of a role and no others: it names no
-// action a project role needs from the roles' own boundaries beyond the list,
-// and CreateRole stays with the boundary fences.
+// The change statement denies exactly the actions that change a role, and
+// CreateRole is among them: a pattern may name a role that does not exist yet.
 func TestProtectedRoleChangeActions(t *testing.T) {
 	doc := docs(t, protectedSpec(boundary.OrgAdminOff, false))["bound@role-deployer"]
 	got := asList(statements(t, doc)[sidChangeProtected].Action)
@@ -692,8 +714,8 @@ func TestAdminFormsCarryNoProtectedRoleStatement(t *testing.T) {
 	for form, f := range allProtectedForms() {
 		for _, name := range []string{"bound@admin", "bound@role-admin"} {
 			doc := docs(t, protectedSpec(f.mode, f.legacyNames))[name]
-			if strings.Contains(doc, "ProtectedRoles") {
-				t.Errorf("%s %s carries a protected-role statement", form, name)
+			if strings.Contains(doc, "ProtectedRoles") || strings.Contains(doc, "ProtectedPolicies") {
+				t.Errorf("%s %s carries a protected-role or protected-policy statement", form, name)
 			}
 		}
 	}
@@ -705,6 +727,8 @@ func sizeSpec(t *testing.T, mode boundary.OrgAdminMode, legacyNames bool) bounda
 	t.Helper()
 
 	s := protectedSpec(mode, legacyNames)
+	s.ProtectedRoles = append(s.ProtectedRoles, "ops/admin-*")
+	s.ProtectedPolicies = append(s.ProtectedPolicies, "ops/policy-*")
 	s.Names.EdgeInstallation, s.Names.EdgeInstallationDeployer, s.Names.EdgeKeys = edgeName, deployerName, keysName
 	s.Hierarchy[0].Delegates = append(s.Hierarchy[0].Delegates, edgeName, deployerName, keysName)
 	s.Hierarchy = append(s.Hierarchy,
@@ -773,4 +797,256 @@ func TestEveryBoundaryFormFitsTheManagedPolicyLimit(t *testing.T) {
 	}
 
 	t.Log(table.String())
+}
+
+// worstCaseRoles and worstCasePolicies are an estate's lists at their longest
+// realistic: names of about 30 characters, neutral examples.
+var (
+	worstCaseRoles = []string{
+		"pipeline-deployer-*", "pipeline-secrets-deployer-*", "*.app-session", "*.app-session-minter", "broker-*",
+		"secret-reader-*", "config-publisher-*", "pipeline-state-writer-*", "release-signer-*", "ops/registry-admin-*",
+	}
+	worstCasePolicies = []string{
+		"pipeline-deployer-*-secrets-*", "secret-reader-*-policy-*", "pipeline-secrets-deployer-*-state-*",
+		"broker-*-grants-*", "config-publisher-*-policy-*", "release-signer-*-keys-*", "*.app-session-policy",
+		"ops/registry-admin-*-policy",
+	}
+)
+
+// With 10 protected roles and 8 protected policies of realistic length, the
+// documents that carry the lists still fit IAM's limit; the table is the margin.
+func TestWorstCaseProtectedListsFitTheManagedPolicyLimit(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		s := bothSpec()
+		s.LegacyProjectNames = legacy
+		s.ProtectedRoles = slices.Clone(worstCaseRoles)
+		s.ProtectedPolicies = slices.Clone(worstCasePolicies)
+
+		if err := s.Validate(); err != nil {
+			t.Fatal(err)
+		}
+
+		d := docs(t, s)
+
+		for _, name := range []string{"bound@role-deployer", "bound@deploy", "bound@tech-iam", "bound@tech-capa"} {
+			var b bytes.Buffer
+			if err := json.Compact(&b, []byte(d[name])); err != nil {
+				t.Fatal(err)
+			}
+
+			form := "final names"
+			if legacy {
+				form = "legacy names"
+			}
+
+			t.Logf("%-22s %-13s %5d characters, %5d to spare", name, form, b.Len(), maxPolicyChars-b.Len())
+
+			if b.Len() > maxPolicyChars {
+				t.Errorf("%s (%s) is %d characters, over IAM's %d", name, form, b.Len(), maxPolicyChars)
+			}
+		}
+	}
+}
+
+// protectedPolicySamples are policy ARNs each protected policy pattern of s
+// matches, in the example account.
+func protectedPolicySamples(s boundary.Spec) []string {
+	var out []string
+
+	for _, p := range s.ProtectedPolicyPatterns() {
+		p = strings.Replace(p, "iam::*:", "iam::acct:", 1)
+		out = append(out, strings.ReplaceAll(p, "*", "x"))
+	}
+
+	return out
+}
+
+// CreatePolicyVersion on a protected policy is denied, and on an ordinary
+// project policy, which the boundary allowed before, it is still allowed, in
+// every OrgAdmin and name form.
+func TestCreatePolicyVersionOnAProtectedPolicyIsDeniedAndOnAProjectPolicyAllowed(t *testing.T) {
+	const ordinary = "arn:part:iam::acct:policy/devel-acme.app-policy"
+
+	for form, f := range allProtectedForms() {
+		s := protectedSpec(f.mode, f.legacyNames)
+		all := docs(t, s)
+
+		samples := protectedPolicySamples(s)
+		if len(samples) != len(protectedPolicyExtras) {
+			t.Fatalf("%d samples", len(samples))
+		}
+
+		for _, pf := range protectedFormsOf() {
+			var ctx []any
+			if pf.boundary != "" {
+				ctx = ctxOf(allowedBoundaryARN(s, pf.boundary))
+			}
+
+			by := sidChangePolicies
+			if pf.boundary == "" {
+				by = pf.policyBy // CAPA and the node deny every IAM write already
+			}
+
+			for _, p := range samples {
+				runChecks(t, all[pf.doc], []check{{
+					name: form + " " + pf.doc + " CreatePolicyVersion " + p, req: call("iam:CreatePolicyVersion", p, ctx...), by: by,
+				}})
+			}
+
+			if pf.boundary != "" {
+				runChecks(t, all[pf.doc], []check{{
+					name: form + " " + pf.doc + " CreatePolicyVersion on a project policy",
+					req:  call("iam:CreatePolicyVersion", ordinary, ctx...), allow: true,
+				}})
+			}
+		}
+	}
+}
+
+// Every action of DenyChangeProtectedPolicies is denied on every protected
+// policy pattern, the pre-creation of a name included, and allowed on an
+// ordinary customer policy where the boundary allowed it before.
+func TestProtectedPoliciesAreDeniedToTheNonAdminProvisioners(t *testing.T) {
+	const ordinary = "arn:part:iam::acct:policy/devel-acme.app-policy"
+
+	for form, f := range allProtectedForms() {
+		s := protectedSpec(f.mode, f.legacyNames)
+		all := docs(t, s)
+
+		for _, pf := range protectedFormsOf() {
+			var ctx []any
+			if pf.boundary != "" {
+				ctx = ctxOf(allowedBoundaryARN(s, pf.boundary))
+			}
+
+			by := sidChangePolicies
+			if pf.boundary == "" {
+				by = pf.policyBy
+			}
+
+			for _, a := range policyChangeActions {
+				for _, p := range protectedPolicySamples(s) {
+					runChecks(t, all[pf.doc], []check{{name: form + " " + pf.doc + " " + a + " " + p, req: call(a, p, ctx...), by: by}})
+				}
+
+				if pf.boundary != "" {
+					runChecks(t, all[pf.doc], []check{{
+						name: form + " " + pf.doc + " " + a + " on a project policy", req: call(a, ordinary, ctx...), allow: true,
+					}})
+				}
+			}
+		}
+	}
+}
+
+// DenyChangeProtectedPolicies is in the three documents when the Spec lists
+// protected policies and in no document when it does not; nothing else of the
+// documents depends on the list.
+func TestProtectedPoliciesStatementOnlyWhenListed(t *testing.T) {
+	threeDocs := []string{"bound@role-deployer", "bound@deploy", "bound@tech-iam"}
+
+	none := bothSpec()
+	if got := none.ProtectedPolicyPatterns(); got != nil {
+		t.Errorf("no ProtectedPolicies, patterns %v", got)
+	}
+
+	for name, doc := range docs(t, none) {
+		if strings.Contains(doc, "ProtectedPolicies") {
+			t.Errorf("%s carries the policy statement with no ProtectedPolicies", name)
+		}
+	}
+
+	with := bothSpec()
+	with.ProtectedPolicies = []string{"pipeline-deployer-*-secrets-*", "ops/policy-*"}
+
+	want := []string{"arn:part:iam::*:policy/pipeline-deployer-*-secrets-*", "arn:part:iam::*:policy/ops/policy-*"}
+	if got := with.ProtectedPolicyPatterns(); !slices.Equal(got, want) {
+		t.Errorf("patterns %v, want %v", got, want)
+	}
+
+	// A fresh slice.
+	with.ProtectedPolicyPatterns()[0] = "changed"
+
+	if !slices.Equal(with.ProtectedPolicyPatterns(), want) {
+		t.Error("the list is shared with the caller")
+	}
+
+	withDocs, noneDocs := docs(t, with), docs(t, none)
+
+	for name, doc := range withDocs {
+		has := strings.Contains(doc, "ProtectedPolicies")
+
+		if has != slices.Contains(threeDocs, name) {
+			t.Errorf("%s: policy statement present = %v", name, has)
+		}
+
+		if !slices.Contains(threeDocs, name) && doc != noneDocs[name] {
+			t.Errorf("%s changed with ProtectedPolicies", name)
+		}
+	}
+
+	for _, name := range threeDocs {
+		st := statements(t, withDocs[name])[sidChangePolicies]
+		if st.Effect != "Deny" || !slices.Equal(asList(st.Resource), want) {
+			t.Errorf("%s: %+v", name, st)
+		}
+
+		got := asList(st.Action)
+		slices.Sort(got)
+
+		wantActions := slices.Clone(policyChangeActions)
+		slices.Sort(wantActions)
+
+		if !slices.Equal(got, wantActions) {
+			t.Errorf("%s denies %v, want %v", name, got, wantActions)
+		}
+	}
+}
+
+func TestProtectedPoliciesAreValidated(t *testing.T) {
+	check := func(policies ...string) error {
+		s := currentSpec()
+		s.ProtectedPolicies = policies
+
+		return s.Validate()
+	}
+
+	for _, good := range [][]string{
+		nil, {}, {"pipeline-deployer-*-secrets-*"}, {"ops/policy-*", "*.app-session-policy"}, {"a.b+c=d,e@f_g-h"}, {"*mid*"},
+	} {
+		if err := check(good...); err != nil {
+			t.Errorf("%v refused: %v", good, err)
+		}
+	}
+
+	for name, c := range map[string]struct {
+		policies []string
+		want     string
+	}{
+		"empty":           {[]string{""}, "ProtectedPolicies[0] is empty"},
+		"every policy":    {[]string{"*"}, "names every policy"},
+		"path stars":      {[]string{"x-*", "*/*"}, `ProtectedPolicies[1] "*/*" names every policy`},
+		"an ARN":          {[]string{"arn:part:iam::*:policy/x-*"}, "not a policy path and name"},
+		"white space":     {[]string{"a b"}, "not a policy path and name"},
+		"a question mark": {[]string{"x?"}, "not a policy path and name"},
+		"a repeat":        {[]string{"x-*", "x-*"}, `ProtectedPolicies[1] "x-*" repeats`},
+		// the Spec's boundaries are named bound@...: DenyBoundaryPolicyEdit has them.
+		"the prefix":        {[]string{"bound@*"}, "matches a boundary policy"},
+		"a boundary":        {[]string{"bound@role-admin"}, "matches a boundary policy"},
+		"a boundary glob":   {[]string{"bound@tech-*"}, "matches a boundary policy"},
+		"a boundary suffix": {[]string{"*role-admin"}, "matches a boundary policy"},
+		"a boundary middle": {[]string{"*@tech-ack-*"}, "matches a boundary policy"},
+	} {
+		err := check(c.policies...)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+	}
+
+	s := currentSpec()
+	s.ProtectedPolicies = []string{"*"}
+
+	if _, err := boundary.Policies(s); err == nil {
+		t.Error("Policies rendered a Spec whose ProtectedPolicies is \"*\"")
+	}
 }

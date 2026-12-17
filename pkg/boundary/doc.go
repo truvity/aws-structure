@@ -32,7 +32,10 @@
 // principal that may write IAM but is not an administrator could otherwise
 // rewrite one of them and become one, so the deployer, the legacy ACK IAM
 // factory (ACKIAM) and the role deployer deny changing and passing them, and
-// CAPA denies passing them. The list is by name and path, never by tag. The
+// CAPA denies passing them (creating one is denied too, since a pattern may
+// name a role that does not exist yet). Spec.ProtectedPolicies, when set, adds
+// the same for the customer-managed policies such a role may carry. The list is
+// by name and path, never by tag. The
 // admin boundaries do not carry these denies: their holder is an administrator
 // by design, and they keep their own deny of the permission-set roles.
 //

@@ -37,9 +37,8 @@ func (s *Spec) roleDeployer() (string, error) {
 		denyWithoutBoundary("DenyCreateOrChangeWithoutAllowedBoundary", s.DelegateARNs(s.Names.RoleDeployer)),
 		s.denyBoundaryEdit(),
 		noBoundaryDelete(),
-		s.denyChangeProtectedRoles(),
-		s.denyPassProtectedRoles(),
 	)
+	stmts = append(stmts, s.denyProtected()...)
 
 	return marshal(s.Names.RoleDeployer, stmts)
 }
