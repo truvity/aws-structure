@@ -424,8 +424,18 @@ func TestProtectedRolesLeaveOrdinaryWorkAlone(t *testing.T) {
 			{name: form + " cluster role removes the node role from the profile", req: call("iam:RemoveRoleFromInstanceProfile", profile), allow: true},
 			{name: form + " cluster role deletes the node's instance profile", req: call("iam:DeleteInstanceProfile", profile), allow: true},
 			{
-				name: form + " CreateServiceLinkedRole", allow: true,
-				req: call("iam:CreateServiceLinkedRole", "arn:part:iam::acct:role/aws-service-role/x/y"),
+				name: form + " CreateServiceLinkedRole for EC2 Spot", allow: true,
+				req: call("iam:CreateServiceLinkedRole", "arn:part:iam::acct:role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot",
+					"iam:AWSServiceName", "spot.amazonaws.com"),
+			},
+			{
+				name: form + " CreateServiceLinkedRole for Elastic Load Balancing", allow: true,
+				req: call("iam:CreateServiceLinkedRole", "arn:part:iam::acct:role/aws-service-role/x/y",
+					"iam:AWSServiceName", "elasticloadbalancing.amazonaws.com"),
+			},
+			{
+				name: form + " CreateServiceLinkedRole for another service", by: "DenyServiceLinkedRoleExceptAutoMode",
+				req: call("iam:CreateServiceLinkedRole", "arn:part:iam::acct:role/aws-service-role/x/y", "iam:AWSServiceName", "autoscaling.amazonaws.com"),
 			},
 			{
 				name: form + " PassRole of a node role to another service", by: "DenyPassRoleExceptToEC2",
@@ -440,6 +450,15 @@ func TestProtectedRolesLeaveOrdinaryWorkAlone(t *testing.T) {
 			{name: form + " node CreateRole", req: call("iam:CreateRole", autoNode), by: "DenyIAMWriteExceptAutoMode"},
 			{name: form + " node UpdateAssumeRolePolicy", req: call("iam:UpdateAssumeRolePolicy", autoNode), by: "DenyIAMWriteExceptAutoMode"},
 		})
+
+		// The account-level IAM writes have no resource type: IAM evaluates them on "*", which an ARN-scoped statement does not
+		// reach. The boundary denies them by name, as v0.46.0's DenyAllIAMWrite did.
+		for _, a := range []string{
+			"iam:CreateAccountAlias", "iam:DeleteAccountAlias", "iam:UpdateAccountPasswordPolicy", "iam:DeleteAccountPasswordPolicy",
+			"iam:SetSecurityTokenServicePreferences", "iam:GenerateCredentialReport",
+		} {
+			runChecks(t, all["bound@tech-node"], []check{{name: form + " node " + a + " on *", req: call(a, "*"), by: "DenyAccountLevelIAMWrite"}})
+		}
 	}
 }
 
