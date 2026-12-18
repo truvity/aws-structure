@@ -1083,11 +1083,13 @@ var eksAutoNodeInstanceProfileActions = []string{
 //     or ec2.amazonaws.com.cn);
 //   - the instance-profile writes, on Auto Mode's own profiles
 //     ("instance-profile/eks*");
-//   - iam:CreateServiceLinkedRole, which the cluster role's AWS policies grant
-//     for EC2 Spot and Elastic Load Balancing.
+//   - iam:CreateServiceLinkedRole, for EC2 Spot and Elastic Load Balancing
+//     only, as the cluster role's AWS policies grant it.
 //
-// A boundary that denies the pass (DenyAllIAMWrite's iam:Pass*) stops every
-// cluster from launching a node.
+// The account-level IAM writes, which IAM evaluates on "*", are denied by name
+// (accountLevelIAMWrites), as DenyAllIAMWrite denied them. A boundary that
+// denies the pass (DenyAllIAMWrite's iam:Pass*) stops every cluster from
+// launching a node.
 func (s *Spec) eksAutoNode() (string, error) {
 	nodeRoles := make([]string, 0, len(s.EKSAutoNodeRoles))
 	for _, n := range s.EKSAutoNodeRoles {
@@ -1116,7 +1118,31 @@ func (s *Spec) eksAutoNode() (string, error) {
 			Sid: "DenyPassRoleExceptToEC2", Effect: deny, Action: []string{"iam:PassRole"}, Resource: star(),
 			Condition: []policy.Condition{cond("StringNotEquals", "iam:PassedToService", "ec2.amazonaws.com", "ec2.amazonaws.com.cn")},
 		},
+		{
+			Sid: "DenyServiceLinkedRoleExceptAutoMode", Effect: deny, Action: []string{"iam:CreateServiceLinkedRole"}, Resource: star(),
+			Condition: []policy.Condition{cond("StringNotEquals", "iam:AWSServiceName", eksAutoNodeServiceLinkedRoles...)},
+		},
+		{Sid: "DenyAccountLevelIAMWrite", Effect: deny, Action: accountLevelIAMWrites, Resource: star()},
 	})
+}
+
+// eksAutoNodeServiceLinkedRoles are the services whose service-linked role
+// the cluster role's AWS policies let it create: EC2 Spot
+// (AmazonEKSComputePolicy) and Elastic Load Balancing (AmazonEKSClusterPolicy,
+// AmazonEKSLoadBalancingPolicy).
+var eksAutoNodeServiceLinkedRoles = []string{"spot.amazonaws.com", "elasticloadbalancing.amazonaws.com"}
+
+// accountLevelIAMWrites are the IAM writes that have no resource type: IAM
+// evaluates them against the resource "*", so a statement scoped to IAM ARNs
+// (such as "arn:<partition>:iam::*:*") does not reach them. A boundary that
+// denies IAM writes by ARN names them on "*" as well.
+var accountLevelIAMWrites = []string{
+	"iam:CreateAccountAlias", "iam:DeleteAccountAlias",
+	"iam:UpdateAccountPasswordPolicy", "iam:DeleteAccountPasswordPolicy",
+	"iam:SetSecurityTokenServicePreferences", "iam:GenerateCredentialReport",
+	"iam:EnableOrganizationsRootCredentialsManagement", "iam:DisableOrganizationsRootCredentialsManagement",
+	"iam:EnableOrganizationsRootSessions", "iam:DisableOrganizationsRootSessions",
+	"iam:EnableOutboundWebIdentityFederation", "iam:DisableOutboundWebIdentityFederation",
 }
 
 func (s *Spec) deploy() (string, error) {
