@@ -185,6 +185,14 @@ type Spec struct {
 	// "pipeline-deployer-*". It may not match a boundary policy of the Spec
 	// (DenyBoundaryPolicyEdit guards those). Optional: nil adds no statement.
 	ProtectedPolicies []string
+	// EKSAutoNodeRoles are the role-name patterns of the EKS Auto Mode node
+	// roles, such as "*-eks-auto-node": the path and name part of a role ARN,
+	// with "*" for any run and no "arn:" prefix. Names.EKSAutoNode is worn by
+	// the cluster role as well as the node role, and EKS Auto Mode launches
+	// nodes as the cluster role: it passes a node role to EC2 and manages the
+	// node's instance profile. The boundary lets it pass these roles, to EC2
+	// only, and denies every other pass and IAM write. Required.
+	EKSAutoNodeRoles []string
 }
 
 // legacyNames returns the legacy generation by field name, in a stable order.
@@ -291,6 +299,7 @@ func (s *Spec) Validate() error {
 		}
 	}
 
+	errs = append(errs, s.validateEKSAutoNodeRoles()...)
 	errs = append(errs, s.validateProtectedRoles()...)
 	errs = append(errs, s.validateProtectedPolicies()...)
 	errs = append(errs, s.validateGrun()...)
@@ -687,6 +696,37 @@ func (s *Spec) ProtectedRolePatterns() []string {
 
 var protectedRoleNameRE = regexp.MustCompile(`^[A-Za-z0-9+=,.@_/*-]+$`)
 
+// validateEKSAutoNodeRoles checks the node-role patterns the EKS Auto Mode
+// boundary lets its wearers pass. Without one the cluster role could pass no
+// node role, and no cluster could launch a node.
+func (s *Spec) validateEKSAutoNodeRoles() []error {
+	if len(s.EKSAutoNodeRoles) == 0 {
+		return []error{errors.New("spec: EKSAutoNodeRoles is empty: the cluster role wears Names.EKSAutoNode and must pass a node role to launch a node")}
+	}
+
+	var errs []error
+
+	seen := map[string]bool{}
+
+	for i, n := range s.EKSAutoNodeRoles {
+		switch {
+		case n == "":
+			errs = append(errs, fmt.Errorf("spec: EKSAutoNodeRoles[%d] is empty", i))
+		case !protectedRoleNameRE.MatchString(n):
+			errs = append(errs, fmt.Errorf(
+				"spec: EKSAutoNodeRoles[%d] %q is not a role path and name: use letters, digits, + = , . @ _ - / and * only, with no \"arn:\" prefix", i, n))
+		case strings.Trim(n, "*/") == "":
+			errs = append(errs, fmt.Errorf("spec: EKSAutoNodeRoles[%d] %q names every role: it needs a literal part", i, n))
+		case seen[n]:
+			errs = append(errs, fmt.Errorf("spec: EKSAutoNodeRoles[%d] %q repeats an earlier entry", i, n))
+		}
+
+		seen[n] = true
+	}
+
+	return errs
+}
+
 // validateProtectedRoles checks Spec.ProtectedRoles: each entry is the path and
 // name part of a role ARN in IAM's character set with "*", with at least one
 // character that is not "*" or "/" (a bare "*" would protect every role and
@@ -1021,12 +1061,62 @@ func (s *Spec) capa() (string, error) {
 	})
 }
 
-// eksAutoNode is the boundary of EKS Auto Mode's roles: everything except IAM
-// writes. A node needs no IAM write and no iam:PassRole, and DenyAllIAMWrite,
-// the default boundary's statement, denies both (iam:Pass*), so a node cannot
-// change or pass any role.
+// eksAutoNodeInstanceProfileActions are the instance-profile writes the
+// boundary leaves to EKS Auto Mode, on its own profiles ("instance-profile/eks*")
+// only. AWS's AmazonEKSComputePolicy grants the cluster role one of them
+// (AddRoleToInstanceProfile); the boundary is a ceiling, and keeps the rest so
+// that a later version of that policy does not stop node launches again.
+var eksAutoNodeInstanceProfileActions = []string{
+	"iam:AddRoleToInstanceProfile", "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile",
+	"iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile", "iam:UntagInstanceProfile",
+}
+
+// eksAutoNode is the boundary of EKS Auto Mode's roles. Two roles wear it: the
+// node role, which needs no IAM write, and the cluster role, which launches
+// the nodes: it passes a node role to EC2 (RunInstances, CreateFleet) and
+// makes, tags and fills the node's instance profile, all under AWS's
+// AmazonEKSComputePolicy. The boundary allows everything but IAM writes, and
+// of those only:
+//
+//   - iam:PassRole of a node role (Spec.EKSAutoNodeRoles), to EC2 only, as
+//     AmazonEKSComputePolicy grants it (iam:PassedToService ec2.amazonaws.com,
+//     or ec2.amazonaws.com.cn);
+//   - the instance-profile writes, on Auto Mode's own profiles
+//     ("instance-profile/eks*");
+//   - iam:CreateServiceLinkedRole, which the cluster role's AWS policies grant
+//     for EC2 Spot and Elastic Load Balancing.
+//
+// A boundary that denies the pass (DenyAllIAMWrite's iam:Pass*) stops every
+// cluster from launching a node.
 func (s *Spec) eksAutoNode() (string, error) {
-	return marshal(s.Names.EKSAutoNode, []policy.Statement{allowAll(), denyAllIAMWrite()})
+	nodeRoles := make([]string, 0, len(s.EKSAutoNodeRoles))
+	for _, n := range s.EKSAutoNodeRoles {
+		nodeRoles = append(nodeRoles, fmt.Sprintf("arn:%s:iam::*:role/%s", s.Partition, n))
+	}
+
+	return marshal(s.Names.EKSAutoNode, []policy.Statement{
+		allowAll(),
+		{
+			Sid:    "DenyIAMWriteExceptAutoMode",
+			Effect: deny,
+			NotAction: append([]string{"iam:PassRole", "iam:CreateServiceLinkedRole"}, append(eksAutoNodeInstanceProfileActions,
+				"iam:Get*", "iam:List*", "iam:SimulateCustomPolicy", "iam:SimulatePrincipalPolicy", "sts:*")...),
+			Resource: []string{fmt.Sprintf("arn:%s:iam::*:*", s.Partition)},
+		},
+		{
+			Sid: "DenyInstanceProfileWriteOutsideAutoMode", Effect: deny, Action: eksAutoNodeInstanceProfileActions,
+			NotResource: []string{fmt.Sprintf("arn:%s:iam::*:instance-profile/eks*", s.Partition)},
+			Arrays:      policy.ArrayNotResource,
+		},
+		{
+			Sid: "DenyPassRoleExceptNodeRoles", Effect: deny, Action: []string{"iam:PassRole"},
+			NotResource: nodeRoles, Arrays: policy.ArrayNotResource,
+		},
+		{
+			Sid: "DenyPassRoleExceptToEC2", Effect: deny, Action: []string{"iam:PassRole"}, Resource: star(),
+			Condition: []policy.Condition{cond("StringNotEquals", "iam:PassedToService", "ec2.amazonaws.com", "ec2.amazonaws.com.cn")},
+		},
+	})
 }
 
 func (s *Spec) deploy() (string, error) {
