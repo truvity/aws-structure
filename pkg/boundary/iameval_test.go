@@ -256,6 +256,17 @@ func (s evalStatement) matches(t *testing.T, r request) bool {
 		}
 	}
 
+	// NotResource matches every resource the list does not name.
+	if s.NotResource != nil {
+		hit = true
+
+		for _, p := range asList(s.NotResource) {
+			if q, ok := resolve(p, r.ctx); ok && glob(q, r.resource, false) {
+				hit = false
+			}
+		}
+	}
+
 	if !hit {
 		return false
 	}

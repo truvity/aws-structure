@@ -89,7 +89,7 @@ func TestOrgAdminInlinePolicyRefusals(t *testing.T) {
 // The identity side and the boundary side name the same actions.
 func TestOrgAdminActionsMatchTheManagementBoundary(t *testing.T) {
 	s := boundary.Spec{
-		Partition: "part", Prefix: "b@", ClassPrefix: "b@t-",
+		Partition: "part", Prefix: "b@", ClassPrefix: "b@t-", EKSAutoNodeRoles: []string{"*-eks-auto-node"},
 		Names: boundary.Names{
 			Admin: "b@admin", Deploy: "b@deploy", Default: "b@default", Viewer: "b@viewer", Project: "b@project",
 			Audit: "b@audit", ACKIAM: "b@t-iam", CAPA: "b@t-capa", EKSAutoNode: "b@t-node",

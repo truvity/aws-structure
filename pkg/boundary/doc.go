@@ -20,8 +20,11 @@
 //     carry one of its delegated boundaries, and the protected roles cannot be
 //     changed or passed.
 //   - CAPA and EKSAutoNode: infrastructure provisioners; CAPA may pass roles
-//     (not the protected ones) and create service-linked roles. EKS Auto Mode's
-//     roles are everything except IAM writes: a node needs none.
+//     (not the protected ones) and create service-linked roles. EKSAutoNode is
+//     worn by EKS Auto Mode's cluster role and its node role: everything
+//     except IAM writes, but the cluster role, which launches the nodes, may
+//     pass a node role (Spec.EKSAutoNodeRoles) to EC2 and manage Auto Mode's
+//     instance profiles.
 //
 // The protected roles (Spec.ProtectedRolePatterns) are the roles that carry
 // administrator access to an account or are the way back into it: the

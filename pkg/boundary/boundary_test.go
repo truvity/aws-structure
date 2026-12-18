@@ -10,9 +10,10 @@ import (
 
 func spec() boundary.Spec {
 	return boundary.Spec{
-		Partition:   "part",
-		Prefix:      "bound@",
-		ClassPrefix: "bound@tech-",
+		Partition:        "part",
+		EKSAutoNodeRoles: []string{"*-eks-auto-node"},
+		Prefix:           "bound@",
+		ClassPrefix:      "bound@tech-",
 		Names: boundary.Names{
 			Admin: "bound@admin", Deploy: "bound@deploy", Default: "bound@default", Viewer: "bound@viewer",
 			Project: "bound@project", Audit: "bound@audit",
@@ -149,6 +150,27 @@ func TestSpecRefusals(t *testing.T) {
 	for _, frag := range []string{"Partition is empty", "does not extend Prefix", `no entry for "bound@admin"`} {
 		if !strings.Contains(err.Error(), frag) {
 			t.Errorf("error %q lacks %q", err, frag)
+		}
+	}
+}
+
+// The EKS Auto Mode boundary needs the node roles its cluster role passes: without them no cluster could launch a node.
+func TestEKSAutoNodeRolesAreRequired(t *testing.T) {
+	for name, tc := range map[string]struct {
+		roles []string
+		want  string
+	}{
+		"none":     {nil, "EKSAutoNodeRoles is empty"},
+		"empty":    {[]string{""}, "EKSAutoNodeRoles[0] is empty"},
+		"an arn":   {[]string{"arn:aws:iam::1:role/x"}, "is not a role path and name"},
+		"every":    {[]string{"*"}, "names every role"},
+		"repeated": {[]string{"*-eks-auto-node", "*-eks-auto-node"}, "repeats an earlier entry"},
+	} {
+		s := spec()
+		s.EKSAutoNodeRoles = tc.roles
+
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want containing %q", name, err, tc.want)
 		}
 	}
 }

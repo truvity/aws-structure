@@ -296,7 +296,8 @@ func protectedFormsOf() []protectedForm {
 		},
 		{
 			doc:      "bound@tech-node",
-			changeBy: "DenyAllIAMWrite", passBy: "DenyAllIAMWrite", policyBy: "DenyAllIAMWrite", createBy: "DenyAllIAMWrite",
+			changeBy: "DenyIAMWriteExceptAutoMode", passBy: "DenyPassRoleExceptNodeRoles", policyBy: "DenyIAMWriteExceptAutoMode",
+			createBy: "DenyIAMWriteExceptAutoMode",
 		},
 	}
 }
@@ -328,6 +329,11 @@ func TestProtectedRolesAreDeniedToTheNonAdminProvisioners(t *testing.T) {
 					// NoBoundaryDelete, earlier in the document, denies it first.
 					if a == "iam:DeleteRolePermissionsBoundary" && by == sidChangeProtected {
 						by = "NoBoundaryDelete"
+					}
+					// The final form's name rule, earlier in the role deployer's document, denies a role outside the
+					// project names first (a NotResource statement).
+					if a == "iam:CreateRole" && pf.doc == "bound@role-deployer" && !f.legacyNames {
+						by = "DenyCreateRoleOutsideProjectName"
 					}
 
 					runChecks(t, doc, []check{{
@@ -403,11 +409,36 @@ func TestProtectedRolesLeaveOrdinaryWorkAlone(t *testing.T) {
 			{name: form + " capa PutRolePolicy stays denied", req: call("iam:PutRolePolicy", node), by: "DenyIAMWriteExceptAllowed"},
 		})
 
+		// Two roles wear the EKS Auto Mode boundary: the node role and the cluster role, which launches the nodes. It passes a node
+		// role to EC2 and makes the node's instance profile; a boundary that denies either stops every cluster from launching a node.
+		autoNode := "arn:part:iam::acct:role/devel-eks-auto-node"
+		profile := "arn:part:iam::acct:instance-profile/eks-eu-central-1-devel-0123456789"
+		toEC2 := []any{"iam:PassedToService", "ec2.amazonaws.com"}
 		runChecks(t, all["bound@tech-node"], []check{
 			{name: form + " node reads a role", req: call("iam:GetRole", node), allow: true},
 			{name: form + " node runs instances", req: call("ec2:RunInstances", "*"), allow: true},
-			{name: form + " node PassRole of a node role", req: call("iam:PassRole", node), by: "DenyAllIAMWrite"},
-			{name: form + " node PutRolePolicy", req: call("iam:PutRolePolicy", node), by: "DenyAllIAMWrite"},
+			{name: form + " cluster role passes a node role to EC2", req: call("iam:PassRole", autoNode, toEC2...), allow: true},
+			{name: form + " cluster role makes the node's instance profile", req: call("iam:CreateInstanceProfile", profile), allow: true},
+			{name: form + " cluster role tags the node's instance profile", req: call("iam:TagInstanceProfile", profile), allow: true},
+			{name: form + " cluster role adds the node role to the profile", req: call("iam:AddRoleToInstanceProfile", profile), allow: true},
+			{name: form + " cluster role removes the node role from the profile", req: call("iam:RemoveRoleFromInstanceProfile", profile), allow: true},
+			{name: form + " cluster role deletes the node's instance profile", req: call("iam:DeleteInstanceProfile", profile), allow: true},
+			{
+				name: form + " CreateServiceLinkedRole", allow: true,
+				req: call("iam:CreateServiceLinkedRole", "arn:part:iam::acct:role/aws-service-role/x/y"),
+			},
+			{
+				name: form + " PassRole of a node role to another service", by: "DenyPassRoleExceptToEC2",
+				req: call("iam:PassRole", autoNode, "iam:PassedToService", "eks.amazonaws.com"),
+			},
+			{name: form + " PassRole of another role to EC2", req: call("iam:PassRole", node, toEC2...), by: "DenyPassRoleExceptNodeRoles"},
+			{
+				name: form + " an instance profile outside Auto Mode's", by: "DenyInstanceProfileWriteOutsideAutoMode",
+				req: call("iam:CreateInstanceProfile", "arn:part:iam::acct:instance-profile/other"),
+			},
+			{name: form + " node PutRolePolicy", req: call("iam:PutRolePolicy", autoNode), by: "DenyIAMWriteExceptAutoMode"},
+			{name: form + " node CreateRole", req: call("iam:CreateRole", autoNode), by: "DenyIAMWriteExceptAutoMode"},
+			{name: form + " node UpdateAssumeRolePolicy", req: call("iam:UpdateAssumeRolePolicy", autoNode), by: "DenyIAMWriteExceptAutoMode"},
 		})
 	}
 }

@@ -24,8 +24,9 @@ func currentSpec() boundary.Spec {
 	}
 
 	return boundary.Spec{
-		Partition: "part",
-		Prefix:    "bound@",
+		Partition:        "part",
+		EKSAutoNodeRoles: []string{"*-eks-auto-node"},
+		Prefix:           "bound@",
 		Names: boundary.Names{
 			Default: "bound@default", EKSAutoNode: "bound@tech-node",
 			RoleAdmin: "bound@role-admin", RoleDeployer: "bound@role-deployer", RoleAuditor: "bound@role-auditor",
