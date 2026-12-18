@@ -162,7 +162,7 @@ func TestEKSAutoNodeRolesAreRequired(t *testing.T) {
 	}{
 		"none":     {nil, "EKSAutoNodeRoles is empty"},
 		"empty":    {[]string{""}, "EKSAutoNodeRoles[0] is empty"},
-		"an arn":   {[]string{"arn:aws:iam::1:role/x"}, "is not a role path and name"},
+		"an arn":   {[]string{"arn:partition:iam::account:role/x"}, "is not a role path and name"},
 		"every":    {[]string{"*"}, "names every role"},
 		"repeated": {[]string{"*-eks-auto-node", "*-eks-auto-node"}, "repeats an earlier entry"},
 	} {
