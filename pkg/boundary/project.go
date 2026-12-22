@@ -119,9 +119,15 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 	stmts := []policy.Statement{
 		{
 			// The account-wide reads the controllers' Describe and List calls need:
-			// IAM, the bucket list and the key and alias lists.
+			// IAM, the bucket list and the key and alias lists. DescribeTable is
+			// here because the controller reads a table before it creates it: a
+			// table that does not exist has no tag, so a rule on the resource tag
+			// refuses that first read and the table is never made. It returns a
+			// table's settings, never an item.
 			Sid: "AllowRead", Effect: allow,
-			Action:   []string{"iam:Get*", "iam:List*", "s3:ListAllMyBuckets", "kms:ListAliases", "kms:ListKeys"},
+			Action: []string{
+				"iam:Get*", "iam:List*", "s3:ListAllMyBuckets", "kms:ListAliases", "kms:ListKeys", "dynamodb:DescribeTable",
+			},
 			Resource: star(),
 		},
 		{
@@ -176,8 +182,10 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			// A key has no tag before it exists, so creation is conditioned on the
 			// request tag. CreateKey with Tags is also authorized as
 			// kms:TagResource on that key, so it is allowed here too, under the
-			// same request tag and only where the key carries no project tag (a
-			// key of another project is never retagged). A deny on untagged keys
+			// same request tag. A key of another project is never retagged: where
+			// AWS gives a project tag of the key, it must be the builder's own.
+			// The condition is IfExists and not "the key has no project tag":
+			// that form refused CreateKey itself. A deny on untagged keys
 			// is not possible here: AWS authorizes that TagResource against the
 			// new, still untagged key. Keeping an untagged key from being
 			// claimed is the account owner's rule: every customer-managed key
@@ -185,7 +193,7 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			Sid: "AllowCreateKey", Effect: allow, Action: []string{"kms:CreateKey", "kms:TagResource"}, Resource: star(),
 			Condition: []policy.Condition{
 				cond(condStringEquals, "aws:RequestTag/project", tagProject),
-				cond("Null", "aws:ResourceTag/project", "true"),
+				cond("StringEqualsIfExists", "aws:ResourceTag/project", tagProject),
 			},
 		},
 		{
@@ -193,13 +201,12 @@ func (s *Spec) builder(name string, legacy bool) (string, error) {
 			Action: []string{
 				"kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags",
 				"kms:ListKeyPolicies", "kms:TagResource", "kms:UntagResource", "kms:UpdateKeyDescription",
-				"kms:EnableKey", "kms:EnableKeyRotation", "kms:DisableKeyRotation", "kms:CreateAlias",
-				"kms:UpdateAlias", "kms:DeleteAlias",
+				"kms:EnableKey", "kms:EnableKeyRotation", "kms:DisableKeyRotation", "kms:*Alias",
 			},
 			Resource: star(), Condition: []policy.Condition{own},
 		},
 		{
-			Sid: "AllowOwnAlias", Effect: allow, Action: []string{"kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"},
+			Sid: "AllowOwnAlias", Effect: allow, Action: []string{"kms:*Alias"},
 			Resource: []string{fmt.Sprintf("arn:%s:kms:*:*:alias/%s-%s-*", s.Partition, tagCluster, tagProject)},
 		},
 		{

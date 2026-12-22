@@ -9,7 +9,8 @@
         "iam:List*",
         "s3:ListAllMyBuckets",
         "kms:ListAliases",
-        "kms:ListKeys"
+        "kms:ListKeys",
+        "dynamodb:DescribeTable"
       ],
       "Resource": "*"
     },
@@ -130,11 +131,11 @@
       ],
       "Resource": "*",
       "Condition": {
-        "Null": {
-          "aws:ResourceTag/project": "true"
-        },
         "StringEquals": {
           "aws:RequestTag/project": "${aws:PrincipalTag/project}"
+        },
+        "StringEqualsIfExists": {
+          "aws:ResourceTag/project": "${aws:PrincipalTag/project}"
         }
       }
     },
@@ -153,9 +154,7 @@
         "kms:EnableKey",
         "kms:EnableKeyRotation",
         "kms:DisableKeyRotation",
-        "kms:CreateAlias",
-        "kms:UpdateAlias",
-        "kms:DeleteAlias"
+        "kms:*Alias"
       ],
       "Resource": "*",
       "Condition": {
@@ -167,11 +166,7 @@
     {
       "Sid": "AllowOwnAlias",
       "Effect": "Allow",
-      "Action": [
-        "kms:CreateAlias",
-        "kms:UpdateAlias",
-        "kms:DeleteAlias"
-      ],
+      "Action": "kms:*Alias",
       "Resource": "arn:part:kms:*:*:alias/${aws:PrincipalTag/cluster}-${aws:PrincipalTag/project}-*"
     },
     {

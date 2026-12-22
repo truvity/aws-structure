@@ -526,6 +526,12 @@ func TestBuildersAdministerOnlyOwnTables(t *testing.T) {
 				t.Errorf("%s %s: a table is created without the builder's project request tag: %v", form, name, create.Condition)
 			}
 
+			// The controller reads a table before it creates it, and a table that
+			// does not exist has no tag to match.
+			if read := st["AllowRead"]; !slices.Contains(asList(read.Action), "dynamodb:DescribeTable") || len(read.Condition) != 0 {
+				t.Errorf("%s %s: the first read of a table is refused: %v", form, name, read)
+			}
+
 			manage := st["AllowManageOwnTable"]
 			if manage.Condition["StringEquals"]["aws:ResourceTag/project"] != "${aws:PrincipalTag/project}" || len(manage.Condition) != 1 {
 				t.Errorf("%s %s: a table is managed without the builder's project tag: %v", form, name, manage.Condition)
@@ -564,7 +570,7 @@ func TestBuildersAdministerOnlyOwnTables(t *testing.T) {
 				switch a {
 				case "dynamodb:CreateTable", "dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:Describe*",
 					"dynamodb:ListTagsOfResource", "dynamodb:GetResourcePolicy", "dynamodb:UpdateTable",
-					"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive":
+					"dynamodb:UpdateContinuousBackups", "dynamodb:UpdateTimeToLive", "dynamodb:DescribeTable":
 				default:
 					t.Errorf("%s %s: allows %s", form, name, a)
 				}
@@ -918,9 +924,10 @@ func TestBuildersTagKeysOnCreate(t *testing.T) {
 				t.Errorf("%s %s: key creation is not bound to the request tag", form, name)
 			}
 
-			// Never a retag of a key that already has a project.
-			if create.Condition["Null"]["aws:ResourceTag/project"] != "true" {
-				t.Errorf("%s %s: AllowCreateKey can retag a key that has a project", form, name)
+			// Never a retag of another project's key. IfExists, so that creating a
+			// key passes whether or not AWS gives a resource tag for it.
+			if create.Condition["StringEqualsIfExists"]["aws:ResourceTag/project"] != "${aws:PrincipalTag/project}" {
+				t.Errorf("%s %s: AllowCreateKey can retag another project's key", form, name)
 			}
 
 			// No blanket Deny on untagged keys: AWS authorizes the TagResource
