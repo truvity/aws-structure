@@ -699,6 +699,29 @@ func TestWorkloadSharedAuditRecipientIsKeyAgreementOnly(t *testing.T) {
 	}
 }
 
+// The shared custody pair admits any workload of the account to open, make a
+// data key pair and agree a key on a marked key, and nothing else: no Encrypt,
+// Sign or plaintext data key, and never another account's key.
+func TestWorkloadSharedCustodyPair(t *testing.T) {
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		r := statements(t, docs(t, s)["bound@tech-project-workload"])["AllowKMSSharedCustodyPair"]
+
+		want := []string{
+			"kms:Decrypt", "kms:DeriveSharedSecret", "kms:DescribeKey",
+			"kms:GenerateDataKeyPairWithoutPlaintext", "kms:GetPublicKey",
+		}
+		if got := slices.Sorted(slices.Values(asList(r.Action))); !slices.Equal(got, want) {
+			t.Errorf("%s: custody pair actions %v, want exactly %v", form, got, want)
+		}
+
+		eq := r.Condition["StringEquals"]
+		if len(r.Condition) != 1 || len(eq) != 2 || eq["aws:ResourceTag/custody-pair"] != "true" ||
+			eq["aws:ResourceAccount"] != "${aws:PrincipalAccount}" {
+			t.Errorf("%s: custody pair conditions %v", form, r.Condition)
+		}
+	}
+}
+
 // component=audit-seal is reserved: no project or employee builder may create
 // a role carrying it or add it to one.
 func TestBuildersCannotMintTheAuditSealComponent(t *testing.T) {
