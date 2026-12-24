@@ -339,6 +339,90 @@ func TestDependencies(t *testing.T) {
 	}
 }
 
+// sseAlgorithm is the default encryption algorithm of an encryption resource.
+func sseAlgorithm(r registration) string {
+	rule := r.inputs["rules"].ArrayValue()[0].ObjectValue()
+
+	return rule["applyServerSideEncryptionByDefault"].ObjectValue()["sseAlgorithm"].StringValue()
+}
+
+func TestEncryptionS3KeepsTheKeyProtected(t *testing.T) {
+	args := full()
+	args.Encryption = trail.EncryptionS3
+
+	regs, err := run(t, args, opt{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := by(regs)
+
+	if got := sseAlgorithm(m["trail-acct-sse"]); got != "AES256" {
+		t.Errorf("trail bucket encryption = %q, want AES256", got)
+	}
+
+	if _, ok := m["trail-acct-trail"].inputs["kmsKeyId"]; ok {
+		t.Error("the trail must name no KMS key")
+	}
+
+	key, ok := m["trail-acct-kms-key"]
+	if !ok {
+		t.Fatal("the old key stays declared")
+	}
+
+	if !key.protect || !key.retain {
+		t.Errorf("old key: protect=%v retainOnDelete=%v, want both", key.protect, key.retain)
+	}
+
+	if _, ok := m["trail-acct-kms-alias"]; !ok {
+		t.Error("the old alias stays declared")
+	}
+}
+
+func TestEncryptionS3NoKey(t *testing.T) {
+	args := full()
+	args.Encryption = trail.EncryptionS3NoKey
+	args.KeyAlias, args.KeyAdministrator, args.TrailARN = "", nil, nil
+
+	regs, err := run(t, args, opt{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := by(regs)
+
+	for _, name := range []string{"trail-acct-kms-key", "trail-acct-kms-alias"} {
+		if _, ok := m[name]; ok {
+			t.Errorf("%s must not be declared", name)
+		}
+	}
+
+	if got := sseAlgorithm(m["trail-acct-sse"]); got != "AES256" {
+		t.Errorf("trail bucket encryption = %q, want AES256", got)
+	}
+}
+
+func TestDefaultEncryptionIsKMS(t *testing.T) {
+	regs, err := run(t, full(), opt{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := by(regs)
+
+	if got := sseAlgorithm(m["trail-acct-sse"]); got != "aws:kms" {
+		t.Errorf("trail bucket encryption = %q", got)
+	}
+
+	if _, ok := m["trail-acct-trail"].inputs["kmsKeyId"]; !ok {
+		t.Error("the trail names its key")
+	}
+
+	if key := m["trail-acct-kms-key"]; key.protect || key.retain {
+		t.Error("the default key is neither protected nor retained")
+	}
+}
+
 func TestRefusals(t *testing.T) {
 	cases := map[string]struct {
 		mutate func(a *trail.Args)
