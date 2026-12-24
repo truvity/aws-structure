@@ -73,6 +73,9 @@ type TrailArgs struct {
 	ReplicaBucket   string
 	// KeyAlias is the alias of the account's trail key. Required.
 	KeyAlias string
+	// Encryption is how every account's log files are encrypted. Empty: a KMS
+	// key per account. See trail.Args.Encryption.
+	Encryption awstrail.Encryption
 	// DataEventResource is the S3 ARN whose object events the trail logs.
 	// Required.
 	DataEventResource string
@@ -125,6 +128,7 @@ func (f *Fleet) Trail(ctx *pulumi.Context, logger *slog.Logger, a TrailArgs) err
 				AccessLog: pulumi.Sprintf(a.AccessLogBucket, id, region),
 				Replica:   pulumi.Sprintf(a.ReplicaBucket, id, region),
 			},
+			Encryption:          a.Encryption,
 			KeyAlias:            a.KeyAlias,
 			KeyAdministrator:    pulumi.Sprintf("arn:%s:iam::%s:root", f.Partition, id),
 			TrailARN:            pulumi.Sprintf("arn:%s:cloudtrail:%s:%s:trail/*", f.Partition, region, id),

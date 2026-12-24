@@ -17,6 +17,10 @@
 //     inline policy;
 //   - the replication configuration on the source bucket.
 //
+// Bucket.S3Encryption, NoReplicaKey, ExistingKeyARN and DynamicExistingKeyARN
+// change which keys exist and what the buckets encrypt with; see
+// docs/reference.md.
+//
 // Every logical name is "pulumi-state-<account>/<child>" (replica:
 // "pulumi-state-<account>-replica/<child>"), so several buckets can live in one
 // stack. Those names are API: a stack that already holds the buckets adopts
