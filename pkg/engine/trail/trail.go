@@ -174,10 +174,38 @@ type ReplicationRole struct {
 	PermissionsBoundary pulumi.StringInput
 }
 
+// Encryption is how the trail's log files are encrypted at rest.
+type Encryption string
+
+const (
+	// EncryptionKMS encrypts the log files with a KMS key of the component's
+	// own: the default.
+	EncryptionKMS Encryption = ""
+	// EncryptionS3 encrypts with S3-managed keys (SSE-S3, AES256), which cost
+	// nothing: the trail names no key and the trail bucket's default is
+	// AES256. The KMS key and its alias stay declared, protected and retained
+	// on delete, because log files written before the switch stay encrypted
+	// with that key and are unreadable without it. Once none is left (the
+	// bucket expires objects after 365 days) unprotect the key and move to
+	// EncryptionS3NoKey.
+	EncryptionS3 Encryption = "s3"
+	// EncryptionS3NoKey is EncryptionS3 with no KMS key at all: for an account
+	// that never had one, or whose old key has no data left.
+	EncryptionS3NoKey Encryption = "s3-no-key"
+)
+
+// hasKey reports whether the component declares a KMS key.
+func (e Encryption) hasKey() bool { return e != EncryptionS3NoKey }
+
 // Args configures the component.
 type Args struct {
 	// Account is the account's name. Required; it only feeds Child.Account.
 	Account string
+
+	// Encryption is how the log files are encrypted. Empty: EncryptionKMS.
+	// With EncryptionS3NoKey, KeyAlias, KeyAdministrator and TrailARN are
+	// unused and not required.
+	Encryption Encryption
 
 	// Buckets are the bucket names.
 	Buckets Buckets
@@ -263,20 +291,7 @@ func (a *Args) Validate() error {
 		errs = append(errs, errors.New("args: Buckets.Replica is unset"))
 	}
 
-	switch {
-	case a.KeyAlias == "":
-		errs = append(errs, errors.New("args: KeyAlias is empty"))
-	case !strings.HasPrefix(a.KeyAlias, "alias/"):
-		errs = append(errs, fmt.Errorf("args: KeyAlias %q lacks the alias/ prefix", a.KeyAlias))
-	}
-
-	if a.KeyAdministrator == nil {
-		errs = append(errs, errors.New("args: KeyAdministrator is unset"))
-	}
-
-	if a.TrailARN == nil {
-		errs = append(errs, errors.New("args: TrailARN is unset"))
-	}
+	errs = append(errs, a.checkKey()...)
 
 	if a.DataEventResource == "" {
 		errs = append(errs, errors.New("args: DataEventResource is empty"))
@@ -299,6 +314,39 @@ func (a *Args) Validate() error {
 	errs = append(errs, a.checkNames("")...)
 
 	return errors.Join(errs...)
+}
+
+// checkKey refuses an unknown Encryption and, when the component declares a
+// key, missing key inputs.
+func (a *Args) checkKey() []error {
+	switch a.Encryption {
+	case EncryptionKMS, EncryptionS3, EncryptionS3NoKey:
+	default:
+		return []error{fmt.Errorf("args: Encryption %q is unknown", a.Encryption)}
+	}
+
+	if !a.Encryption.hasKey() {
+		return nil
+	}
+
+	var errs []error
+
+	switch {
+	case a.KeyAlias == "":
+		errs = append(errs, errors.New("args: KeyAlias is empty"))
+	case !strings.HasPrefix(a.KeyAlias, "alias/"):
+		errs = append(errs, fmt.Errorf("args: KeyAlias %q lacks the alias/ prefix", a.KeyAlias))
+	}
+
+	if a.KeyAdministrator == nil {
+		errs = append(errs, errors.New("args: KeyAdministrator is unset"))
+	}
+
+	if a.TrailARN == nil {
+		errs = append(errs, errors.New("args: TrailARN is unset"))
+	}
+
+	return errs
 }
 
 // checkExclusion refuses a DataEventExclusions entry that is not an S3 object
@@ -456,12 +504,22 @@ func New(ctx *pulumi.Context, name string, args *Args, opts ...pulumi.ResourceOp
 
 	b := &builder{ctx: ctx, name: name, names: names, args: args, comp: comp}
 
-	key, err := b.newKey()
-	if err != nil {
-		return nil, err
+	// kmsKeyID is what the trail and the trail bucket encrypt with; nil means
+	// S3-managed keys.
+	var kmsKeyID pulumi.StringPtrInput
+
+	if args.Encryption.hasKey() {
+		key, err := b.newKey()
+		if err != nil {
+			return nil, err
+		}
+
+		if args.Encryption == EncryptionKMS {
+			kmsKeyID = key.Arn.ToStringPtrOutput()
+		}
 	}
 
-	bucket, policy, err := b.newTrailBucket(key)
+	bucket, policy, err := b.newTrailBucket(kmsKeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +536,7 @@ func New(ctx *pulumi.Context, name string, args *Args, opts ...pulumi.ResourceOp
 
 	if _, err := cloudtrail.NewTrail(ctx, b.child(KindTrail), &cloudtrail.TrailArgs{
 		S3BucketName:               bucket.ID(),
-		KmsKeyId:                   key.Arn,
+		KmsKeyId:                   kmsKeyID,
 		IsMultiRegionTrail:         pulumi.Bool(true),
 		EnableLogFileValidation:    pulumi.Bool(true),
 		IncludeGlobalServiceEvents: pulumi.Bool(true),
@@ -503,11 +561,17 @@ func (b *builder) newKey() (*kms.Key, error) {
 		return keyPolicy(v[0].(string), v[1].(string))
 	}).(pulumi.StringOutput)
 
+	var keep []pulumi.ResourceOption
+	if a.Encryption == EncryptionS3 {
+		// Old log files are readable only while this key lives.
+		keep = append(keep, pulumi.Protect(true), pulumi.RetainOnDelete(true))
+	}
+
 	key, err := kms.NewKey(b.ctx, b.child(KindKey), &kms.KeyArgs{
 		Description:       pulumi.String("CloudTrail encryption key"),
 		Policy:            policy,
 		EnableKeyRotation: pulumi.Bool(true),
-	}, b.opts(a.Provider)...)
+	}, b.opts(a.Provider, keep...)...)
 	if err != nil {
 		return nil, fmt.Errorf("create KMS key in %s: %w", a.Account, err)
 	}
@@ -554,7 +618,28 @@ func versioning(bucketID pulumi.StringInput) *s3.BucketVersioningV2Args {
 	}
 }
 
-func (b *builder) newTrailBucket(key *kms.Key) (*s3.Bucket, *s3.BucketPolicy, error) {
+// trailEncryption is the trail bucket's default encryption: the KMS key, or
+// AES256 without one.
+func trailEncryption(bucketID pulumi.StringInput, kmsKeyID pulumi.StringPtrInput) *s3.BucketServerSideEncryptionConfigurationV2Args {
+	if kmsKeyID == nil {
+		return aes256(bucketID)
+	}
+
+	return &s3.BucketServerSideEncryptionConfigurationV2Args{
+		Bucket: bucketID,
+		Rules: s3.BucketServerSideEncryptionConfigurationV2RuleArray{
+			&s3.BucketServerSideEncryptionConfigurationV2RuleArgs{
+				ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
+					SseAlgorithm:   pulumi.String("aws:kms"),
+					KmsMasterKeyId: kmsKeyID,
+				},
+				BucketKeyEnabled: pulumi.Bool(true),
+			},
+		},
+	}
+}
+
+func (b *builder) newTrailBucket(kmsKeyID pulumi.StringPtrInput) (*s3.Bucket, *s3.BucketPolicy, error) {
 	a := b.args
 	acct := a.Account
 
@@ -579,18 +664,7 @@ func (b *builder) newTrailBucket(key *kms.Key) (*s3.Bucket, *s3.BucketPolicy, er
 	}
 
 	if _, err := s3.NewBucketServerSideEncryptionConfigurationV2(b.ctx, b.child(KindTrailBucketEncryption),
-		&s3.BucketServerSideEncryptionConfigurationV2Args{
-			Bucket: bucket.ID(),
-			Rules: s3.BucketServerSideEncryptionConfigurationV2RuleArray{
-				&s3.BucketServerSideEncryptionConfigurationV2RuleArgs{
-					ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
-						SseAlgorithm:   pulumi.String("aws:kms"),
-						KmsMasterKeyId: key.Arn,
-					},
-					BucketKeyEnabled: pulumi.Bool(true),
-				},
-			},
-		}, b.opts(a.Provider)...); err != nil {
+		trailEncryption(bucket.ID(), kmsKeyID), b.opts(a.Provider)...); err != nil {
 		return nil, nil, fmt.Errorf("create trail bucket encryption in %s: %w", acct, err)
 	}
 

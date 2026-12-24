@@ -300,7 +300,22 @@ c, err := trail.New(ctx, "trail-"+account, &trail.Args{
 The component carries no ARN, bucket name or account id of its own: every one
 is a caller input. The retention periods are fixed (see the table).
 
-Children (all registered under the component, none protected or retained):
+`Args.Encryption` says how the trail and its buckets are encrypted:
+
+| Value | Meaning |
+| --- | --- |
+| `trail.EncryptionKMS` (default) | the key described below |
+| `trail.EncryptionS3` | free S3 encryption for new log files; the key and alias stay declared, the key protected and retained on delete, because older log files need it |
+| `trail.EncryptionS3NoKey` | no key at all. `KeyAlias`, `KeyAdministrator` and `TrailARN` are not needed |
+
+Log files already written stay encrypted with the key until they expire (365
+days) or are rewritten. S3 does not replicate SSE-KMS objects under this
+component's replication rule, so a replica starts to fill only from the switch.
+Going from `EncryptionS3` to `EncryptionS3NoKey` needs
+`pulumi state unprotect` on the key first.
+
+Children (all registered under the component; none protected or retained,
+except the key with `EncryptionS3`):
 
 | Child | Type | Default name | Provider |
 | --- | --- | --- | --- |
@@ -713,7 +728,7 @@ err = backend.NewReplication(ctx, logger, b, res, provider, backend.Replication{
 | --- | --- |
 | `pulumi-state-<account>/kms-key`, `/kms-alias` | KMS key (rotation on), alias |
 | `pulumi-state-<account>/bucket` | S3 bucket |
-| `.../bucket-versioning`, `/bucket-encryption`, `/bucket-pab`, `/bucket-https-policy` | versioning, SSE-KMS with bucket key, public access block, TLS-only policy |
+| `.../bucket-versioning`, `/bucket-encryption`, `/bucket-pab`, `/bucket-https-policy` | versioning, SSE-KMS with bucket key (or SSE-S3, see below), public access block, TLS-only policy |
 | `.../bucket-lifecycle` | noncurrent versions expire after 30 days |
 | `pulumi-state-<account>-replica-provider` | provider of the replica region |
 | `pulumi-state-<account>-replica/{kms-key,kms-alias,bucket,bucket-*}` | the replica and its baseline |
@@ -728,6 +743,37 @@ URLs for a stack's `Pulumi.<stack>.yaml` and `pulumi login`:
 (`awskms://alias/pulumi-state?awssdk=v2&region=…&profile=…`).
 `backend.WithContextPurpose(p)` appends `&context_purpose=<p>`, for a key whose
 policy allows Pulumi only with the encryption context `{purpose: <p>}`.
+
+### Encryption and keys
+
+A bucket uses a key for two things: its default encryption and, under
+`KMSAlias`, the Pulumi secrets provider of the stacks in it. Only the second
+needs a customer key.
+
+| Field | Effect |
+| --- | --- |
+| `S3Encryption` | bucket and replica use SSE-S3; the replication role gets no `kms:` permission. The key and alias under `KMSAlias` stay. The replica key stays too, now protected and retained on delete |
+| `NoReplicaKey` | no key or alias in the replica region. Needs `S3Encryption` |
+| `ExistingKeyARN`, `DynamicExistingKeyARN` | no new key: the alias points at this one, so several buckets of an account can share one key. The second form takes an ARN known only at deploy time and is not checked |
+| `LegacyKeyAlias` | keeps the key the bucket had before, under this alias (protected, retained on delete) |
+
+**Switching to `S3Encryption`** changes new objects only. Objects already
+written stay encrypted with the old keys until they are rewritten (copy each
+object over itself with `--sse AES256`) or expire, so the keys must live until
+then. A replica's noncurrent versions do not expire by themselves.
+
+**Moving to a shared key.** Ciphertext names its key, not the alias, so stacks
+keep working after the alias moves as long as the old key exists and their role
+may decrypt with it. Each stack then moves with
+`pulumi stack change-secrets-provider <the same URL>`, which makes a new data
+key under the alias and re-encrypts the state; commit the new `encryptedkey`.
+Checkpoints in the history and in backups keep the old one: their secrets are
+unreadable once the old key is gone.
+
+**Dropping the replica key.** Apply `S3Encryption` first, rewrite or expire the
+old replicas, then set `NoReplicaKey`. Pulumi refuses to drop a protected
+resource: `pulumi state unprotect` the replica key first. The key stays in AWS
+(retain on delete) until you schedule its deletion.
 
 ## `pkg/awsprofile`
 

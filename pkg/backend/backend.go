@@ -54,6 +54,27 @@ type Bucket struct {
 	// not deleted by Pulumi; schedule its deletion yourself. A permission
 	// boundary that denies kms:ScheduleKeyDeletion would fail a Pulumi delete.
 	LegacyKeyAlias string
+	// DynamicExistingKeyARN is ExistingKeyARN when the ARN is a Pulumi output,
+	// for example the KMSKeyArn of another bucket of the same account and
+	// region, so that several buckets share one key, each under its own alias.
+	// At most one of the two may be set. It is not validated.
+	DynamicExistingKeyARN pulumi.StringInput
+	// S3Encryption makes the bucket and its replica encrypt their objects with
+	// S3-managed keys (SSE-S3, AES256), which cost nothing, instead of with a
+	// KMS key. The key under KMSAlias stays: it is the key of the Pulumi
+	// secrets provider (SecretsProviderURL), which needs a customer key.
+	//
+	// Objects written before the switch stay encrypted with their KMS key, the
+	// replica's included, and are unreadable without it: keep those keys until
+	// the objects are rewritten in place or gone. The replica key is therefore
+	// still declared, protected and retained on delete (see NoReplicaKey), and
+	// the replication no longer copies KMS-encrypted objects.
+	S3Encryption bool
+	// NoReplicaKey declares no key in the replica's region. It needs
+	// S3Encryption. Set it for a new bucket. For an existing one, set it only
+	// after S3Encryption has been applied (the key is then retained on delete),
+	// no object needs the key any more and the key is unprotected in the state.
+	NoReplicaKey bool
 	// Region is the bucket's region. Required.
 	Region string
 	// ReplicaRegion is the region of the replica. Required by NewReplication.
@@ -71,8 +92,25 @@ type Result struct {
 	// Bucket.ExistingKeyARN and Bucket.LegacyKeyAlias, the retained old key.
 	// Nil with ExistingKeyARN and no LegacyKeyAlias.
 	KMSKey *kms.Key
-	// KMSKeyArn is the ARN of the key the bucket encrypts with.
+	// KMSKeyArn is the ARN of the key under Bucket.KMSAlias: the key of the
+	// secrets provider and, without Bucket.S3Encryption, the one the bucket
+	// encrypts with.
 	KMSKeyArn pulumi.StringOutput
+
+	// encryption is the bucket's default-encryption resource.
+	encryption pulumi.Resource
+}
+
+// existingKey is the key the bucket is given instead of one of its own, or nil.
+func (b Bucket) existingKey() pulumi.StringInput {
+	switch {
+	case b.DynamicExistingKeyARN != nil:
+		return b.DynamicExistingKeyARN
+	case b.ExistingKeyARN != "":
+		return pulumi.String(b.ExistingKeyARN)
+	default:
+		return nil
+	}
 }
 
 // BucketName returns the name a state bucket of accountID in region has:
@@ -124,11 +162,20 @@ func (b Bucket) Validate() error {
 
 var keyARNPattern = regexp.MustCompile(`^arn:([a-z-]+):kms:([a-z0-9-]+):(\d{12}):key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
 
-// validateKey checks ExistingKeyARN and LegacyKeyAlias.
+// validateKey checks ExistingKeyARN, DynamicExistingKeyARN, LegacyKeyAlias and
+// NoReplicaKey.
 func (b Bucket) validateKey() []error {
 	var errs []error
 
-	if b.ExistingKeyARN == "" {
+	if b.NoReplicaKey && !b.S3Encryption {
+		errs = append(errs, errors.New("NoReplicaKey needs S3Encryption"))
+	}
+
+	if b.ExistingKeyARN != "" && b.DynamicExistingKeyARN != nil {
+		errs = append(errs, errors.New("ExistingKeyARN and DynamicExistingKeyARN exclude each other"))
+	}
+
+	if b.existingKey() == nil {
 		if b.LegacyKeyAlias != "" {
 			errs = append(errs, errors.New("LegacyKeyAlias needs ExistingKeyARN"))
 		}
@@ -136,14 +183,8 @@ func (b Bucket) validateKey() []error {
 		return errs
 	}
 
-	m := keyARNPattern.FindStringSubmatch(b.ExistingKeyARN)
-	switch {
-	case m == nil:
-		errs = append(errs, fmt.Errorf("existing key ARN must be a single-region key ARN (key/<uuid>), got: %q", b.ExistingKeyARN))
-	case b.Region != "" && m[2] != b.Region:
-		errs = append(errs, fmt.Errorf("existing key is in %s, the bucket in %s", m[2], b.Region))
-	case b.DynamicName == nil && b.AccountID != "" && m[3] != b.AccountID:
-		errs = append(errs, fmt.Errorf("existing key is in account %s, the bucket in %s", m[3], b.AccountID))
+	if b.ExistingKeyARN != "" {
+		errs = append(errs, b.validateKeyARN()...)
 	}
 
 	if b.LegacyKeyAlias != "" {
@@ -156,6 +197,22 @@ func (b Bucket) validateKey() []error {
 	}
 
 	return errs
+}
+
+// validateKeyARN checks that ExistingKeyARN is a key of the bucket's own
+// account and region.
+func (b Bucket) validateKeyARN() []error {
+	m := keyARNPattern.FindStringSubmatch(b.ExistingKeyARN)
+	switch {
+	case m == nil:
+		return []error{fmt.Errorf("existing key ARN must be a single-region key ARN (key/<uuid>), got: %q", b.ExistingKeyARN)}
+	case b.Region != "" && m[2] != b.Region:
+		return []error{fmt.Errorf("existing key is in %s, the bucket in %s", m[2], b.Region)}
+	case b.DynamicName == nil && b.AccountID != "" && m[3] != b.AccountID:
+		return []error{fmt.Errorf("existing key is in account %s, the bucket in %s", m[3], b.AccountID)}
+	}
+
+	return nil
 }
 
 // ValidateSet refuses a set of buckets that repeat an account or a bucket name,
@@ -188,7 +245,8 @@ func ValidateSet(buckets []Bucket) error {
 }
 
 type replicaBucket struct {
-	bucket     *s3.Bucket
+	bucket *s3.Bucket
+	// kmsKey is nil with Bucket.NoReplicaKey.
 	kmsKey     *kms.Key
 	versioning *s3.BucketVersioning
 }
@@ -201,11 +259,12 @@ func newKMSKeyWithAlias(
 	description pulumi.StringInput,
 	alias string,
 	provider *aws.Provider,
+	opts ...pulumi.ResourceOption,
 ) (*kms.Key, error) {
 	kmsKey, err := kms.NewKey(c, prefix+"/kms-key", &kms.KeyArgs{
 		Description:       description,
 		EnableKeyRotation: pulumi.Bool(true),
-	}, pulumi.Provider(provider))
+	}, append([]pulumi.ResourceOption{pulumi.Provider(provider)}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("create KMS key (%s): %w", prefix, err)
 	}
@@ -226,13 +285,12 @@ func stateKeyDescription(account string) pulumi.StringInput {
 	return pulumi.Sprintf("KMS key for Pulumi state bucket (%s)", account)
 }
 
-// newStateKey returns the key the bucket encrypts with, as an ARN, and the key
+// newStateKey returns the key under Bucket.KMSAlias, as an ARN, and the key
 // this library declares for it (see Result.KMSKey).
 //
-// Without Bucket.ExistingKeyARN it creates the key and its alias. With it,
-// there is no new key: the alias {prefix}/kms-alias points at the existing
-// key, and the key the bucket had is kept under Bucket.LegacyKeyAlias, or left
-// to go. The logical names are those of the first case, so the alias moves
+// Without an existing key it creates the key and its alias. With one, there is
+// no new key: the alias {prefix}/kms-alias points at the existing key, and the
+// key the bucket had is kept under Bucket.LegacyKeyAlias, or left to go. The logical names are those of the first case, so the alias moves
 // rather than being replaced.
 func newStateKey(
 	c *pulumi.Context,
@@ -240,7 +298,8 @@ func newStateKey(
 	b Bucket,
 	provider *aws.Provider,
 ) (*kms.Key, pulumi.StringOutput, error) {
-	if b.ExistingKeyARN == "" {
+	existing := b.existingKey()
+	if existing == nil {
 		key, err := newKMSKeyWithAlias(c, prefix, stateKeyDescription(b.Account), b.KMSAlias, provider)
 		if err != nil {
 			return nil, pulumi.StringOutput{}, err
@@ -255,7 +314,7 @@ func newStateKey(
 		key, err := kms.NewKey(c, prefix+"/kms-key", &kms.KeyArgs{
 			Description:       stateKeyDescription(b.Account),
 			EnableKeyRotation: pulumi.Bool(true),
-		}, pulumi.Provider(provider), pulumi.RetainOnDelete(true))
+		}, pulumi.Provider(provider), pulumi.RetainOnDelete(true), pulumi.Protect(true))
 		if err != nil {
 			return nil, pulumi.StringOutput{}, fmt.Errorf("keep legacy KMS key (%s): %w", prefix, err)
 		}
@@ -273,27 +332,53 @@ func newStateKey(
 
 	_, err := kms.NewAlias(c, prefix+"/kms-alias", &kms.AliasArgs{
 		Name:        pulumi.String(b.KMSAlias),
-		TargetKeyId: pulumi.String(b.ExistingKeyARN),
+		TargetKeyId: existing,
 	}, pulumi.Provider(provider))
 	if err != nil {
 		return nil, pulumi.StringOutput{}, fmt.Errorf("create KMS alias (%s): %w", prefix, err)
 	}
 
-	return legacy, pulumi.String(b.ExistingKeyARN).ToStringOutput(), nil
+	return legacy, existing.ToStringOutput(), nil
 }
 
-// applyBucketBaseline enables versioning, configures SSE-KMS encryption with
-// bucket key, blocks all public access and refuses non-TLS requests.
+// bucketBaseline is what applyBucketBaseline declared and replication depends
+// on.
+type bucketBaseline struct {
+	versioning *s3.BucketVersioning
+	encryption pulumi.Resource
+}
+
+// encryptionRule is the bucket's default encryption: SSE-KMS with a bucket key
+// under keyARN, or SSE-S3 when keyARN is nil.
+func encryptionRule(keyARN pulumi.StringInput) *s3.BucketServerSideEncryptionConfigurationV2RuleArgs {
+	if keyARN == nil {
+		return &s3.BucketServerSideEncryptionConfigurationV2RuleArgs{
+			ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
+				SseAlgorithm: pulumi.String("AES256"),
+			},
+		}
+	}
+
+	return &s3.BucketServerSideEncryptionConfigurationV2RuleArgs{
+		ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
+			SseAlgorithm:   pulumi.String("aws:kms"),
+			KmsMasterKeyId: keyARN,
+		},
+		BucketKeyEnabled: pulumi.Bool(true),
+	}
+}
+
+// applyBucketBaseline enables versioning, configures default encryption (see
+// encryptionRule), blocks all public access and refuses non-TLS requests.
 // Resource names: {prefix}/bucket-versioning, /bucket-encryption, /bucket-pab,
-// /bucket-https-policy. Returns the versioning resource (replication depends
-// on it).
+// /bucket-https-policy.
 func applyBucketBaseline(
 	c *pulumi.Context,
 	prefix string,
 	bucket *s3.Bucket,
 	keyARN pulumi.StringInput,
 	provider *aws.Provider,
-) (*s3.BucketVersioning, error) {
+) (*bucketBaseline, error) {
 	versioning, err := s3.NewBucketVersioning(c, prefix+"/bucket-versioning", &s3.BucketVersioningArgs{
 		Bucket: bucket.ID(),
 		VersioningConfiguration: &s3.BucketVersioningVersioningConfigurationArgs{
@@ -304,19 +389,11 @@ func applyBucketBaseline(
 		return nil, fmt.Errorf("enable bucket versioning (%s): %w", prefix, err)
 	}
 
-	_, err = s3.NewBucketServerSideEncryptionConfigurationV2(
+	encryption, err := s3.NewBucketServerSideEncryptionConfigurationV2(
 		c, prefix+"/bucket-encryption",
 		&s3.BucketServerSideEncryptionConfigurationV2Args{
 			Bucket: bucket.ID(),
-			Rules: s3.BucketServerSideEncryptionConfigurationV2RuleArray{
-				&s3.BucketServerSideEncryptionConfigurationV2RuleArgs{
-					ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
-						SseAlgorithm:   pulumi.String("aws:kms"),
-						KmsMasterKeyId: keyARN,
-					},
-					BucketKeyEnabled: pulumi.Bool(true),
-				},
-			},
+			Rules:  s3.BucketServerSideEncryptionConfigurationV2RuleArray{encryptionRule(keyARN)},
 		}, pulumi.Provider(provider))
 	if err != nil {
 		return nil, fmt.Errorf("configure bucket encryption (%s): %w", prefix, err)
@@ -359,7 +436,7 @@ func applyBucketBaseline(
 		return nil, fmt.Errorf("enforce HTTPS-only policy (%s): %w", prefix, err)
 	}
 
-	return versioning, nil
+	return &bucketBaseline{versioning: versioning, encryption: encryption}, nil
 }
 
 // applyBucketLifecycle expires noncurrent versions after noncurrentDays.
@@ -419,7 +496,13 @@ func NewBucket(c *pulumi.Context, logger *slog.Logger, b Bucket, provider *aws.P
 		return nil, fmt.Errorf("create S3 bucket (%s): %w", b.Account, err)
 	}
 
-	if _, err := applyBucketBaseline(c, prefix, bucket, keyARN, provider); err != nil {
+	var bucketKeyARN pulumi.StringInput = keyARN
+	if b.S3Encryption {
+		bucketKeyARN = nil
+	}
+
+	baseline, err := applyBucketBaseline(c, prefix, bucket, bucketKeyARN, provider)
+	if err != nil {
 		return nil, err
 	}
 
@@ -432,7 +515,12 @@ func NewBucket(c *pulumi.Context, logger *slog.Logger, b Bucket, provider *aws.P
 	c.Export(fmt.Sprintf("%s-bucket-name", b.Account), bucket.Bucket)
 	c.Export(fmt.Sprintf("%s-kms-key-arn", b.Account), keyARN)
 
-	return &Result{Bucket: bucket, KMSKey: kmsKey, KMSKeyArn: keyARN}, nil
+	res := &Result{Bucket: bucket, KMSKey: kmsKey, KMSKeyArn: keyARN}
+	if b.S3Encryption {
+		res.encryption = baseline.encryption
+	}
+
+	return res, nil
 }
 
 // Replication configures NewReplication.
@@ -530,14 +618,33 @@ func newReplicaProvider(c *pulumi.Context, prefix string, b Bucket, r Replicatio
 }
 
 func newReplicaBucket(c *pulumi.Context, prefix string, b Bucket, replicaProvider *aws.Provider) (*replicaBucket, error) {
-	key, err := newKMSKeyWithAlias(
-		c, prefix,
-		pulumi.Sprintf("KMS key for Pulumi state replica bucket (%s, %s)", b.Account, b.ReplicaRegion),
-		b.KMSAlias,
-		replicaProvider,
+	var (
+		key    *kms.Key
+		keyARN pulumi.StringInput
+		err    error
 	)
-	if err != nil {
-		return nil, err
+
+	if !b.NoReplicaKey {
+		var opts []pulumi.ResourceOption
+		if b.S3Encryption {
+			// Replicas written before the switch are still encrypted with it.
+			opts = []pulumi.ResourceOption{pulumi.Protect(true), pulumi.RetainOnDelete(true)}
+		}
+
+		key, err = newKMSKeyWithAlias(
+			c, prefix,
+			pulumi.Sprintf("KMS key for Pulumi state replica bucket (%s, %s)", b.Account, b.ReplicaRegion),
+			b.KMSAlias,
+			replicaProvider,
+			opts...,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		if !b.S3Encryption {
+			keyARN = key.Arn
+		}
 	}
 
 	var tags pulumi.StringMap
@@ -556,12 +663,12 @@ func newReplicaBucket(c *pulumi.Context, prefix string, b Bucket, replicaProvide
 		return nil, fmt.Errorf("create replica bucket (%s): %w", b.Account, err)
 	}
 
-	versioning, err := applyBucketBaseline(c, prefix, bucket, key.Arn, replicaProvider)
+	baseline, err := applyBucketBaseline(c, prefix, bucket, keyARN, replicaProvider)
 	if err != nil {
 		return nil, err
 	}
 
-	return &replicaBucket{bucket: bucket, kmsKey: key, versioning: versioning}, nil
+	return &replicaBucket{bucket: bucket, kmsKey: key, versioning: baseline.versioning}, nil
 }
 
 func newReplicationResources(
@@ -599,26 +706,96 @@ func newReplicationResources(
 		return fmt.Errorf("create replication role (%s): %w", account, err)
 	}
 
-	// Read the source and decrypt with its key; write the replica and encrypt
-	// with its key.
 	_, err = iam.NewRolePolicy(c, prefix+"/replication-policy", &iam.RolePolicyArgs{
-		Name: pulumi.Sprintf("pulumi-state-replication-%s-policy", account),
-		Role: role.Name,
-		Policy: pulumi.All(src.Bucket.Arn, replica.bucket.Arn, src.KMSKeyArn, replica.kmsKey.Arn, srcOldKeyARN(src)).
-			ApplyT(func(args []any) string {
-				srcBucketARN := args[0].(string)
-				dstBucketARN := args[1].(string)
-				srcKMSARN := args[2].(string)
-				dstKMSARN := args[3].(string)
-				srcDecrypt := fmt.Sprintf("%q", srcKMSARN)
+		Name:   pulumi.Sprintf("pulumi-state-replication-%s-policy", account),
+		Role:   role.Name,
+		Policy: replicationPolicy(src, replica),
+	}, pulumi.Provider(provider))
+	if err != nil {
+		return fmt.Errorf("create replication policy (%s): %w", account, err)
+	}
 
-				// A retained old key: its objects may still be replicated or
-				// retried, so the role may decrypt with it too.
-				if old := args[4].(string); old != "" && old != srcKMSARN {
-					srcDecrypt = fmt.Sprintf("[%q, %q]", srcKMSARN, old)
-				}
+	rule := &s3.BucketReplicationConfigRuleArgs{
+		Id:     pulumi.String("replicate-all"),
+		Status: pulumi.String("Enabled"),
+		Destination: &s3.BucketReplicationConfigRuleDestinationArgs{
+			Bucket:       replica.bucket.Arn,
+			StorageClass: pulumi.String("STANDARD"),
+		},
+	}
+	dependsOn := []pulumi.Resource{replica.versioning}
 
-				return fmt.Sprintf(`{
+	if src.encryption == nil {
+		// Without this S3 does not replicate objects encrypted with a KMS key.
+		rule.Destination = &s3.BucketReplicationConfigRuleDestinationArgs{
+			Bucket: replica.bucket.Arn,
+			EncryptionConfiguration: &s3.BucketReplicationConfigRuleDestinationEncryptionConfigurationArgs{
+				ReplicaKmsKeyId: replica.kmsKey.Arn,
+			},
+			StorageClass: pulumi.String("STANDARD"),
+		}
+		rule.SourceSelectionCriteria = &s3.BucketReplicationConfigRuleSourceSelectionCriteriaArgs{
+			SseKmsEncryptedObjects: &s3.BucketReplicationConfigRuleSourceSelectionCriteriaSseKmsEncryptedObjectsArgs{
+				Status: pulumi.String("Enabled"),
+			},
+		}
+	} else {
+		// The source stops writing KMS objects before replication stops
+		// carrying them.
+		dependsOn = append(dependsOn, src.encryption)
+	}
+
+	_, err = s3.NewBucketReplicationConfig(c, prefix+"/replication-config", &s3.BucketReplicationConfigArgs{
+		Bucket: src.Bucket.ID(),
+		Role:   role.Arn,
+		Rules:  s3.BucketReplicationConfigRuleArray{rule},
+	}, pulumi.Provider(provider), pulumi.DependsOn(dependsOn))
+	if err != nil {
+		return fmt.Errorf("create replication config (%s): %w", account, err)
+	}
+
+	return nil
+}
+
+// replicationPolicy lets the role read the source bucket and write the replica.
+// With a source encrypted by KMS it may also decrypt with the source's key and
+// encrypt with the replica's.
+func replicationPolicy(src *Result, replica *replicaBucket) pulumi.StringOutput {
+	inputs := []any{src.Bucket.Arn, replica.bucket.Arn}
+	if src.encryption == nil {
+		inputs = append(inputs, src.KMSKeyArn, replica.kmsKey.Arn, srcOldKeyARN(src))
+	}
+
+	return pulumi.All(inputs...).ApplyT(func(args []any) string {
+		srcBucketARN := args[0].(string)
+		dstBucketARN := args[1].(string)
+
+		var kmsStatements string
+		if len(args) > 2 {
+			srcKMSARN := args[2].(string)
+			dstKMSARN := args[3].(string)
+			srcDecrypt := fmt.Sprintf("%q", srcKMSARN)
+
+			// A retained old key: its objects may still be replicated or
+			// retried, so the role may decrypt with it too.
+			if old := args[4].(string); old != "" && old != srcKMSARN {
+				srcDecrypt = fmt.Sprintf("[%q, %q]", srcKMSARN, old)
+			}
+
+			kmsStatements = fmt.Sprintf(`,
+    {
+      "Effect": "Allow",
+      "Action": ["kms:Decrypt"],
+      "Resource": %s
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["kms:Encrypt"],
+      "Resource": %q
+    }`, srcDecrypt, dstKMSARN)
+		}
+
+		return fmt.Sprintf(`{
   "Version": "2012-10-17",
   "Statement": [
     {
@@ -646,52 +823,10 @@ func newReplicationResources(
         "s3:ReplicateTags"
       ],
       "Resource": "%s/*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["kms:Decrypt"],
-      "Resource": %s
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["kms:Encrypt"],
-      "Resource": %q
-    }
+    }%s
   ]
-}`, srcBucketARN, srcBucketARN, dstBucketARN, srcDecrypt, dstKMSARN)
-			}).(pulumi.StringOutput),
-	}, pulumi.Provider(provider))
-	if err != nil {
-		return fmt.Errorf("create replication policy (%s): %w", account, err)
-	}
-
-	_, err = s3.NewBucketReplicationConfig(c, prefix+"/replication-config", &s3.BucketReplicationConfigArgs{
-		Bucket: src.Bucket.ID(),
-		Role:   role.Arn,
-		Rules: s3.BucketReplicationConfigRuleArray{
-			&s3.BucketReplicationConfigRuleArgs{
-				Id:     pulumi.String("replicate-all"),
-				Status: pulumi.String("Enabled"),
-				Destination: &s3.BucketReplicationConfigRuleDestinationArgs{
-					Bucket: replica.bucket.Arn,
-					EncryptionConfiguration: &s3.BucketReplicationConfigRuleDestinationEncryptionConfigurationArgs{
-						ReplicaKmsKeyId: replica.kmsKey.Arn,
-					},
-					StorageClass: pulumi.String("STANDARD"),
-				},
-				SourceSelectionCriteria: &s3.BucketReplicationConfigRuleSourceSelectionCriteriaArgs{
-					SseKmsEncryptedObjects: &s3.BucketReplicationConfigRuleSourceSelectionCriteriaSseKmsEncryptedObjectsArgs{
-						Status: pulumi.String("Enabled"),
-					},
-				},
-			},
-		},
-	}, pulumi.Provider(provider), pulumi.DependsOn([]pulumi.Resource{replica.versioning}))
-	if err != nil {
-		return fmt.Errorf("create replication config (%s): %w", account, err)
-	}
-
-	return nil
+}`, srcBucketARN, srcBucketARN, dstBucketARN, kmsStatements)
+	}).(pulumi.StringOutput)
 }
 
 // srcOldKeyARN is the ARN of the key the source bucket had besides the one it
