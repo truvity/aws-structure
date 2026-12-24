@@ -44,6 +44,24 @@
       }
     },
     {
+      "Sid": "AllowKMSSharedCustodyPair",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:DeriveSharedSecret",
+        "kms:GetPublicKey",
+        "kms:DescribeKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": "${aws:PrincipalAccount}",
+          "aws:ResourceTag/custody-pair": "true"
+        }
+      }
+    },
+    {
       "Sid": "AllowDynamoDBOwnProjectTables",
       "Effect": "Allow",
       "Action": [

@@ -39,6 +39,11 @@ const (
 	// kind may use as a recipient; sharedRecipientAudit is the audit one.
 	tagNameSharedRecipient = "shared-recipient"
 	sharedRecipientAudit   = "audit"
+	// tagNameCustodyPair marks the two keys of a custody key pair that the
+	// platform makes for many workloads of one account; custodyPairValue is
+	// the mark.
+	tagNameCustodyPair = "custody-pair"
+	custodyPairValue   = "true"
 )
 
 // projectRoles returns the role ARN patterns a builder may name.
@@ -353,6 +358,27 @@ func (s *Spec) projectWorkload() (string, error) {
 				cond(condStringEquals, "aws:PrincipalTag/"+tagNameComponent, componentAuditSeal),
 				cond(condStringEquals, "aws:ResourceTag/"+tagNameSharedRecipient, sharedRecipientAudit),
 				cond(condStringEquals, "aws:ResourceTag/cluster", tagCluster),
+				cond(condStringEquals, "aws:ResourceAccount", "${aws:PrincipalAccount}"),
+			},
+		},
+		{
+			// A custody key pair (a symmetric key and a key-agreement key) that
+			// many workloads of one account share cannot carry the caller's
+			// project tag. A key marked custody-pair=true may be used to open
+			// and to make data key pairs, and to agree a key, in the caller's
+			// own account: no Encrypt, Sign or plaintext data key. The boundary
+			// only admits: the key's own policy must name each role (and pin
+			// its encryption context), and nothing here keeps one workload from
+			// another. A builder can mark only its own project's key
+			// (AllowCreateKey), which opens that key and no other.
+			Sid: "AllowKMSSharedCustodyPair", Effect: allow,
+			Action: []string{
+				"kms:Decrypt", "kms:GenerateDataKeyPairWithoutPlaintext",
+				"kms:DeriveSharedSecret", "kms:GetPublicKey", "kms:DescribeKey",
+			},
+			Resource: star(),
+			Condition: []policy.Condition{
+				cond(condStringEquals, "aws:ResourceTag/"+tagNameCustodyPair, custodyPairValue),
 				cond(condStringEquals, "aws:ResourceAccount", "${aws:PrincipalAccount}"),
 			},
 		},

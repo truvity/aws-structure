@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## Unreleased
+
+- **`boundary`: the workload boundary admits a shared custody key pair.** A new `AllowKMSSharedCustodyPair` in `Names.ProjectWorkload` allows `Decrypt`, `GenerateDataKeyPairWithoutPlaintext`, `DeriveSharedSecret`, `GetPublicKey` and `DescribeKey` on a key of the role's own account tagged `custody-pair=true`, whatever its `project` tag. It only admits: a role still needs its own policy, and the key's policy must name the role. Keep such keys' policies free of a blanket account-root statement. Nothing else changes; attach the new version.
+
 ## v0.46.2
 
 - **`boundary`: a project or employee builder (`Names.ProjectACK`, `Names.EmployeeACK`) can create its first key and its first table.** Before, a role that had this boundary from the start could create neither. A table: the ACK controller reads it first, and `dynamodb:DescribeTable` was allowed only on a table with the project's tag, which a missing table does not have. A key: `kms:CreateKey` was refused under the condition that the key has no `project` tag. Now `AllowRead` includes `dynamodb:DescribeTable` (settings of any table in the account, never an item), and `AllowCreateKey` requires the key's `project` tag, where AWS gives one, to be the builder's own. A key of another project still cannot be retagged, and creation still needs the builder's own project in the request. To stay within IAM's size limit, the three alias actions are written `kms:*Alias`, which matches the same three. Both builder documents change; attach the new versions.
