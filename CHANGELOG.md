@@ -3,7 +3,7 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
-## Unreleased
+## v0.47.0
 
 - **`boundary`: the workload boundary admits a shared custody key pair.** A new `AllowKMSSharedCustodyPair` in `Names.ProjectWorkload` allows `Decrypt`, `GenerateDataKeyPairWithoutPlaintext`, `DeriveSharedSecret`, `GetPublicKey` and `DescribeKey` on a key of the role's own account tagged `custody-pair=true`, whatever its `project` tag. It only admits: a role still needs its own policy, and the key's policy must name the role. Keep such keys' policies free of a blanket account-root statement. Nothing else changes; attach the new version.
 
