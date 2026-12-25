@@ -3,7 +3,7 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
-## Unreleased
+## v0.48.0
 
 - **`backend`: buckets can use free S3 encryption, and several can share one key.** New `Bucket.S3Encryption` (SSE-S3 on the bucket and its replica, no `kms:` permission for replication), `Bucket.NoReplicaKey` and `Bucket.DynamicExistingKeyARN` (the alias points at a key known only at deploy time). `LegacyKeyAlias` keys are now protected. Nothing changes until you set a field. Old objects stay under the old keys: read [docs/reference.md](docs/reference.md#encryption-and-keys) before you delete one.
 - **`trail`: `Args.Encryption` (`EncryptionS3`, `EncryptionS3NoKey`) and `fleet.TrailArgs.Encryption`.** The default is unchanged.
