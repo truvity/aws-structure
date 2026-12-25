@@ -290,8 +290,9 @@ func stateKeyDescription(account string) pulumi.StringInput {
 //
 // Without an existing key it creates the key and its alias. With one, there is
 // no new key: the alias {prefix}/kms-alias points at the existing key, and the
-// key the bucket had is kept under Bucket.LegacyKeyAlias, or left to go. The logical names are those of the first case, so the alias moves
-// rather than being replaced.
+// key the bucket had is kept under Bucket.LegacyKeyAlias, or left to go. The
+// logical names are those of the first case, so the alias moves rather than
+// being replaced.
 func newStateKey(
 	c *pulumi.Context,
 	prefix string,
@@ -356,6 +357,8 @@ func encryptionRule(keyARN pulumi.StringInput) *s3.BucketServerSideEncryptionCon
 			ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
 				SseAlgorithm: pulumi.String("AES256"),
 			},
+			// S3's default since 2026, stated so that the switch keeps it.
+			BlockedEncryptionTypes: pulumi.StringArray{pulumi.String("SSE-C")},
 		}
 	}
 
