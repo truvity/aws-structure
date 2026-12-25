@@ -339,6 +339,15 @@ func TestDependencies(t *testing.T) {
 	}
 }
 
+// blocksSSEC reports whether an encryption resource refuses uploads with
+// customer-provided keys.
+func blocksSSEC(r registration) bool {
+	rule := r.inputs["rules"].ArrayValue()[0].ObjectValue()
+	v := rule["blockedEncryptionTypes"]
+
+	return v.IsArray() && len(v.ArrayValue()) == 1 && v.ArrayValue()[0].StringValue() == "SSE-C"
+}
+
 // sseAlgorithm is the default encryption algorithm of an encryption resource.
 func sseAlgorithm(r registration) string {
 	rule := r.inputs["rules"].ArrayValue()[0].ObjectValue()
@@ -359,6 +368,10 @@ func TestEncryptionS3KeepsTheKeyProtected(t *testing.T) {
 
 	if got := sseAlgorithm(m["trail-acct-sse"]); got != "AES256" {
 		t.Errorf("trail bucket encryption = %q, want AES256", got)
+	}
+
+	if !blocksSSEC(m["trail-acct-sse"]) {
+		t.Error("the trail bucket must keep refusing SSE-C")
 	}
 
 	if _, ok := m["trail-acct-trail"].inputs["kmsKeyId"]; ok {

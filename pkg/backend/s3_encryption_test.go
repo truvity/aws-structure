@@ -21,7 +21,7 @@ func TestS3EncryptionKeepsKeyAndReplicaKey(t *testing.T) {
 
 	for _, name := range []string{"pulumi-state-acct/bucket-encryption", "pulumi-state-acct-replica/bucket-encryption"} {
 		enc := rules(t, rec, name)
-		if !strings.Contains(enc, "AES256") || strings.Contains(enc, "aws:kms") {
+		if !strings.Contains(enc, "AES256") || !strings.Contains(enc, "SSE-C") || strings.Contains(enc, "aws:kms") {
 			t.Errorf("%s must be SSE-S3: %s", name, enc)
 		}
 	}

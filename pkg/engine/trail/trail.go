@@ -622,7 +622,19 @@ func versioning(bucketID pulumi.StringInput) *s3.BucketVersioningV2Args {
 // AES256 without one.
 func trailEncryption(bucketID pulumi.StringInput, kmsKeyID pulumi.StringPtrInput) *s3.BucketServerSideEncryptionConfigurationV2Args {
 	if kmsKeyID == nil {
-		return aes256(bucketID)
+		return &s3.BucketServerSideEncryptionConfigurationV2Args{
+			Bucket: bucketID,
+			Rules: s3.BucketServerSideEncryptionConfigurationV2RuleArray{
+				&s3.BucketServerSideEncryptionConfigurationV2RuleArgs{
+					ApplyServerSideEncryptionByDefault: &s3.BucketServerSideEncryptionConfigurationV2RuleApplyServerSideEncryptionByDefaultArgs{
+						SseAlgorithm: pulumi.String("AES256"),
+					},
+					// S3's default since 2026, stated so that the switch
+					// keeps it.
+					BlockedEncryptionTypes: pulumi.StringArray{pulumi.String("SSE-C")},
+				},
+			},
+		}
 	}
 
 	return &s3.BucketServerSideEncryptionConfigurationV2Args{
