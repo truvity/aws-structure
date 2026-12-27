@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## Unreleased
+
+- **`trail`: an option to delete old versions of log files.** New `Args.ExpireNoncurrentVersions` and `fleet.TrailArgs.ExpireNoncurrentVersions`: the trail and replica buckets permanently delete a version 30 days after it stopped being current, and remove lone delete markers. Without it those versioned buckets keep every version for ever. The default is unchanged. Before you set it, read [docs/reference.md](docs/reference.md#pkgenginetrail): it also deletes versions already there, and they cannot be recovered.
+
 ## v0.48.0
 
 - **`backend`: buckets can use free S3 encryption, and several can share one key.** New `Bucket.S3Encryption` (SSE-S3 on the bucket and its replica, no `kms:` permission for replication), `Bucket.NoReplicaKey` and `Bucket.DynamicExistingKeyARN` (the alias points at a key known only at deploy time). `LegacyKeyAlias` keys are now protected. Nothing changes until you set a field. Old objects stay under the old keys: read [docs/reference.md](docs/reference.md#encryption-and-keys) before you delete one.

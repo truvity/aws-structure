@@ -20,6 +20,10 @@ const (
 	policyVersion = "2012-10-17"
 	cloudTrailSvc = "cloudtrail.amazonaws.com"
 	s3Svc         = "s3.amazonaws.com"
+
+	// noncurrentVersionDays is how long a version stays after it stops being
+	// the current one, with Args.ExpireNoncurrentVersions.
+	noncurrentVersionDays = 30
 )
 
 // Kind names which child a logical name is for.
@@ -186,7 +190,9 @@ const (
 	// AES256. The KMS key and its alias stay declared, protected and retained
 	// on delete, because log files written before the switch stay encrypted
 	// with that key and are unreadable without it. Once none is left (the
-	// bucket expires objects after 365 days) unprotect the key and move to
+	// bucket expires objects after 365 days; because the buckets are
+	// versioned, the old versions go only with
+	// Args.ExpireNoncurrentVersions) unprotect the key and move to
 	// EncryptionS3NoKey.
 	EncryptionS3 Encryption = "s3"
 	// EncryptionS3NoKey is EncryptionS3 with no KMS key at all: for an account
@@ -206,6 +212,17 @@ type Args struct {
 	// With EncryptionS3NoKey, KeyAlias, KeyAdministrator and TrailARN are
 	// unused and not required.
 	Encryption Encryption
+
+	// ExpireNoncurrentVersions permanently deletes, in the trail bucket and
+	// the replica bucket, a version 30 days after it stopped being the current
+	// one, and removes a delete marker that has no version left under it.
+	// Without it both buckets keep every old version for ever: they are
+	// versioned, so the 365 day expiry only adds a delete marker. Current
+	// objects still expire after 365 days, never earlier. It applies to the
+	// versions the buckets already hold, and a deleted version cannot be
+	// recovered. Optional; false leaves the lifecycles as they are. The
+	// access-log bucket is not versioned and is not affected.
+	ExpireNoncurrentVersions bool
 
 	// Buckets are the bucket names.
 	Buckets Buckets
@@ -683,26 +700,48 @@ func (b *builder) newTrailBucket(kmsKeyID pulumi.StringPtrInput) (*s3.Bucket, *s
 	if _, err := s3.NewBucketLifecycleConfigurationV2(b.ctx, b.child(KindTrailBucketLifecycle),
 		&s3.BucketLifecycleConfigurationV2Args{
 			Bucket: bucket.ID(),
-			Rules: s3.BucketLifecycleConfigurationV2RuleArray{
-				&s3.BucketLifecycleConfigurationV2RuleArgs{
-					Id:     pulumi.String("cloudtrail-archive"),
-					Status: pulumi.String("Enabled"),
-					Transitions: s3.BucketLifecycleConfigurationV2RuleTransitionArray{
-						&s3.BucketLifecycleConfigurationV2RuleTransitionArgs{
-							Days:         pulumi.Int(90),
-							StorageClass: pulumi.String("GLACIER"),
-						},
-					},
-					Expiration: &s3.BucketLifecycleConfigurationV2RuleExpirationArgs{
-						Days: pulumi.Int(365),
+			Rules: versionedRules(a.ExpireNoncurrentVersions, &s3.BucketLifecycleConfigurationV2RuleArgs{
+				Id:     pulumi.String("cloudtrail-archive"),
+				Status: pulumi.String("Enabled"),
+				Transitions: s3.BucketLifecycleConfigurationV2RuleTransitionArray{
+					&s3.BucketLifecycleConfigurationV2RuleTransitionArgs{
+						Days:         pulumi.Int(90),
+						StorageClass: pulumi.String("GLACIER"),
 					},
 				},
-			},
+				Expiration: &s3.BucketLifecycleConfigurationV2RuleExpirationArgs{
+					Days: pulumi.Int(365),
+				},
+			}),
 		}, b.opts(a.Provider)...); err != nil {
 		return nil, nil, fmt.Errorf("create trail bucket lifecycle in %s: %w", acct, err)
 	}
 
 	return bucket, policy, nil
+}
+
+// versionedRules returns the lifecycle rules of a versioned bucket. Without
+// expire it is the given rule alone. With it, that rule also deletes old
+// versions, and a second rule removes delete markers with no version left:
+// S3 refuses ExpiredObjectDeleteMarker beside Days in one Expiration, and
+// with Days alone it removes such a marker only once the marker itself is
+// that old.
+func versionedRules(expire bool, rule *s3.BucketLifecycleConfigurationV2RuleArgs) s3.BucketLifecycleConfigurationV2RuleArray {
+	if !expire {
+		return s3.BucketLifecycleConfigurationV2RuleArray{rule}
+	}
+
+	rule.NoncurrentVersionExpiration = &s3.BucketLifecycleConfigurationV2RuleNoncurrentVersionExpirationArgs{
+		NoncurrentDays: pulumi.Int(noncurrentVersionDays),
+	}
+
+	return s3.BucketLifecycleConfigurationV2RuleArray{rule, &s3.BucketLifecycleConfigurationV2RuleArgs{
+		Id:     pulumi.String("expired-delete-markers"),
+		Status: pulumi.String("Enabled"),
+		Expiration: &s3.BucketLifecycleConfigurationV2RuleExpirationArgs{
+			ExpiredObjectDeleteMarker: pulumi.Bool(true),
+		},
+	}}
 }
 
 func (b *builder) newAccessLogging(bucket *s3.Bucket) error {
@@ -814,21 +853,19 @@ func (b *builder) newReplication(source *s3.Bucket) error {
 	if _, err := s3.NewBucketLifecycleConfigurationV2(b.ctx, b.child(KindReplicaBucketLifecycle),
 		&s3.BucketLifecycleConfigurationV2Args{
 			Bucket: replica.ID(),
-			Rules: s3.BucketLifecycleConfigurationV2RuleArray{
-				&s3.BucketLifecycleConfigurationV2RuleArgs{
-					Id:     pulumi.String("glacier-ir-transition"),
-					Status: pulumi.String("Enabled"),
-					Transitions: s3.BucketLifecycleConfigurationV2RuleTransitionArray{
-						&s3.BucketLifecycleConfigurationV2RuleTransitionArgs{
-							Days:         pulumi.Int(0),
-							StorageClass: pulumi.String("GLACIER_IR"),
-						},
-					},
-					Expiration: &s3.BucketLifecycleConfigurationV2RuleExpirationArgs{
-						Days: pulumi.Int(365),
+			Rules: versionedRules(a.ExpireNoncurrentVersions, &s3.BucketLifecycleConfigurationV2RuleArgs{
+				Id:     pulumi.String("glacier-ir-transition"),
+				Status: pulumi.String("Enabled"),
+				Transitions: s3.BucketLifecycleConfigurationV2RuleTransitionArray{
+					&s3.BucketLifecycleConfigurationV2RuleTransitionArgs{
+						Days:         pulumi.Int(0),
+						StorageClass: pulumi.String("GLACIER_IR"),
 					},
 				},
-			},
+				Expiration: &s3.BucketLifecycleConfigurationV2RuleExpirationArgs{
+					Days: pulumi.Int(365),
+				},
+			}),
 		}, b.opts(a.ReplicaProvider)...); err != nil {
 		return fmt.Errorf("configure replica bucket lifecycle in %s: %w", acct, err)
 	}

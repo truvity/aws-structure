@@ -308,11 +308,28 @@ is a caller input. The retention periods are fixed (see the table).
 | `trail.EncryptionS3` | free S3 encryption for new log files; the key and alias stay declared, the key protected and retained on delete, because older log files need it |
 | `trail.EncryptionS3NoKey` | no key at all. `KeyAlias`, `KeyAdministrator` and `TrailARN` are not needed |
 
-Log files already written stay encrypted with the key until they expire (365
-days) or are rewritten. S3 does not replicate SSE-KMS objects under this
+Log files already written stay encrypted with the key for as long as a version
+of them exists. The trail and replica buckets are versioned: the 365 day expiry,
+like a rewrite, keeps the old version as a noncurrent one, for ever unless
+`ExpireNoncurrentVersions` is set. S3 does not replicate SSE-KMS objects under this
 component's replication rule, so a replica starts to fill only from the switch.
 Going from `EncryptionS3` to `EncryptionS3NoKey` needs
 `pulumi state unprotect` on the key first.
+
+`Args.ExpireNoncurrentVersions` (and `fleet.TrailArgs.ExpireNoncurrentVersions`,
+for every account at once) is off by default. Set, the trail and replica buckets:
+
+- permanently delete a version 30 days after it stopped being the current one
+  (`NoncurrentVersionExpiration`), so an expired log file is gone about 395 days
+  after it was written;
+- remove a delete marker with no version left under it, in a second rule
+  `expired-delete-markers` (`ExpiredObjectDeleteMarker`).
+
+Current objects keep their 365 days. It applies to versions the buckets already
+hold, so those noncurrent for more than 30 days go at the first lifecycle run. A
+deleted version cannot be recovered, and without Object Lock this includes a log
+file that somebody deleted or overwrote: after 30 days it is gone from both
+buckets. The access-log bucket is not versioned.
 
 Children (all registered under the component; none protected or retained,
 except the key with `EncryptionS3`):

@@ -21,6 +21,11 @@
 //   - one multi-region trail with log file validation, global service events
 //     and management events plus the S3 data events the caller selects.
 //
+// The trail and replica buckets are versioned, so their 365 day expiry adds a
+// delete marker and keeps the old version. Args.ExpireNoncurrentVersions, off
+// by default, permanently deletes a version 30 days after it stopped being the
+// current one and removes delete markers left with no version.
+//
 // The caller supplies both AWS providers: the component never falls back to a
 // default provider, which would silently create the audit trail in whichever
 // account the stack's default provider points at.
