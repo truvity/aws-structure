@@ -3,7 +3,7 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
-## Unreleased
+## v0.49.0
 
 - **`trail`: an option to delete old versions of log files.** New `Args.ExpireNoncurrentVersions` and `fleet.TrailArgs.ExpireNoncurrentVersions`: the trail and replica buckets permanently delete a version 30 days after it stopped being current, and remove lone delete markers. Without it those versioned buckets keep every version for ever. The default is unchanged. Before you set it, read [docs/reference.md](docs/reference.md#pkgenginetrail): it also deletes versions already there, and they cannot be recovered.
 
