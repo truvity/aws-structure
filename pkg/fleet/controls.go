@@ -76,6 +76,10 @@ type TrailArgs struct {
 	// Encryption is how every account's log files are encrypted. Empty: a KMS
 	// key per account. See trail.Args.Encryption.
 	Encryption awstrail.Encryption
+	// ExpireNoncurrentVersions makes every account's trail and replica buckets
+	// permanently delete old versions after 30 days. Optional; false keeps them
+	// for ever. See trail.Args.ExpireNoncurrentVersions.
+	ExpireNoncurrentVersions bool
 	// DataEventResource is the S3 ARN whose object events the trail logs.
 	// Required.
 	DataEventResource string
@@ -128,13 +132,14 @@ func (f *Fleet) Trail(ctx *pulumi.Context, logger *slog.Logger, a TrailArgs) err
 				AccessLog: pulumi.Sprintf(a.AccessLogBucket, id, region),
 				Replica:   pulumi.Sprintf(a.ReplicaBucket, id, region),
 			},
-			Encryption:          a.Encryption,
-			KeyAlias:            a.KeyAlias,
-			KeyAdministrator:    pulumi.Sprintf("arn:%s:iam::%s:root", f.Partition, id),
-			TrailARN:            pulumi.Sprintf("arn:%s:cloudtrail:%s:%s:trail/*", f.Partition, region, id),
-			DataEventResource:   a.DataEventResource,
-			DataEventExclusions: a.DataEventExclusions[account],
-			NoManagementEvents:  a.NoManagementEvents,
+			Encryption:               a.Encryption,
+			ExpireNoncurrentVersions: a.ExpireNoncurrentVersions,
+			KeyAlias:                 a.KeyAlias,
+			KeyAdministrator:         pulumi.Sprintf("arn:%s:iam::%s:root", f.Partition, id),
+			TrailARN:                 pulumi.Sprintf("arn:%s:cloudtrail:%s:%s:trail/*", f.Partition, region, id),
+			DataEventResource:        a.DataEventResource,
+			DataEventExclusions:      a.DataEventExclusions[account],
+			NoManagementEvents:       a.NoManagementEvents,
 			ReplicationRole: awstrail.ReplicationRole{
 				Name:                fmt.Sprintf(a.ReplicationRoleName, account),
 				PermissionsBoundary: f.BoundaryARN(id),
