@@ -247,8 +247,15 @@ type Args struct {
 	// prefixes. Switching an existing trail between the two forms updates it
 	// in place.
 	DataEventExclusions []string
-	// NoManagementEvents makes the trail log no management events, only the
-	// S3 data events: for an account whose management events an organization
+	// DynamoDBWriteTableSuffixes are table ARN endings: the trail also logs
+	// the data events that write to a DynamoDB table whose ARN ends with one
+	// of them (not the reads). Each is the end of a table name, such as
+	// "-orders". Optional. Empty: the selectors are unchanged. Set: the trail
+	// uses advanced event selectors, and the management events and S3 data
+	// events it logged before are still logged. The trail updates in place.
+	DynamoDBWriteTableSuffixes []string
+	// NoManagementEvents makes the trail log no management events, only its
+	// data events: for an account whose management events an organization
 	// trail already records, where a second copy is a paid one. Optional;
 	// false keeps management events. In the classic form the selector's
 	// IncludeManagementEvents is false; in the advanced form the "Management
@@ -320,6 +327,12 @@ func (a *Args) Validate() error {
 		}
 	}
 
+	for _, x := range a.DynamoDBWriteTableSuffixes {
+		if err := checkTableSuffix(x); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	if a.ReplicationRole.Name == "" {
 		errs = append(errs, errors.New("args: ReplicationRole.Name is empty"))
 	}
@@ -382,10 +395,33 @@ func checkExclusion(x string) error {
 	return nil
 }
 
+// checkTableSuffix refuses a DynamoDBWriteTableSuffixes entry that is empty
+// (it would match every table) or cannot be the end of a table name.
+func checkTableSuffix(x string) error {
+	if x == "" || strings.ContainsAny(x, " *?/:") {
+		return fmt.Errorf("args: DynamoDBWriteTableSuffixes entry %q is not the end of a table name", x)
+	}
+
+	return nil
+}
+
+// allS3 reports whether a classic data-resource value names every S3 object:
+// "arn:<partition>:s3" or "arn:<partition>:s3:::".
+func allS3(x string) bool {
+	rest, ok := strings.CutPrefix(x, "arn:")
+	if !ok {
+		return false
+	}
+
+	_, rest, ok = strings.Cut(rest, ":")
+
+	return ok && (rest == "s3" || rest == "s3:::")
+}
+
 // trailSelectors returns the trail's event selectors: the classic one when
-// nothing is excluded, otherwise the advanced pair.
+// nothing is excluded and no table is named, otherwise the advanced ones.
 func trailSelectors(args *Args) (cloudtrail.TrailEventSelectorArrayInput, cloudtrail.TrailAdvancedEventSelectorArrayInput) {
-	if len(args.DataEventExclusions) == 0 {
+	if len(args.DataEventExclusions) == 0 && len(args.DynamoDBWriteTableSuffixes) == 0 {
 		return cloudtrail.TrailEventSelectorArray{
 			&cloudtrail.TrailEventSelectorArgs{
 				ReadWriteType:           pulumi.String("All"),
@@ -398,11 +434,6 @@ func trailSelectors(args *Args) (cloudtrail.TrailEventSelectorArrayInput, cloudt
 				},
 			},
 		}, nil
-	}
-
-	excluded := make(pulumi.StringArray, 0, len(args.DataEventExclusions))
-	for _, x := range args.DataEventExclusions {
-		excluded = append(excluded, pulumi.String(x))
 	}
 
 	var selectors cloudtrail.TrailAdvancedEventSelectorArray
@@ -418,25 +449,83 @@ func trailSelectors(args *Args) (cloudtrail.TrailEventSelectorArrayInput, cloudt
 		})
 	}
 
-	return nil, append(selectors,
-		&cloudtrail.TrailAdvancedEventSelectorArgs{
-			Name: pulumi.String("S3 data events"),
-			FieldSelectors: cloudtrail.TrailAdvancedEventSelectorFieldSelectorArray{
-				&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
-					Field:  pulumi.String("eventCategory"),
-					Equals: pulumi.StringArray{pulumi.String("Data")},
-				},
-				&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
-					Field:  pulumi.String("resources.type"),
-					Equals: pulumi.StringArray{pulumi.String("AWS::S3::Object")},
-				},
-				&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
-					Field:          pulumi.String("resources.ARN"),
-					NotStartsWiths: excluded,
-				},
+	selectors = append(selectors, s3DataSelector(args))
+
+	if len(args.DynamoDBWriteTableSuffixes) != 0 {
+		selectors = append(selectors, tableWriteSelector(args.DynamoDBWriteTableSuffixes))
+	}
+
+	return nil, selectors
+}
+
+// s3DataSelector is the advanced form of the S3 data events: every object but
+// the excluded ones, or, with nothing excluded, the objects the classic
+// selector of DataEventResource logs.
+func s3DataSelector(args *Args) *cloudtrail.TrailAdvancedEventSelectorArgs {
+	fields := cloudtrail.TrailAdvancedEventSelectorFieldSelectorArray{
+		&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+			Field:  pulumi.String("eventCategory"),
+			Equals: pulumi.StringArray{pulumi.String("Data")},
+		},
+		&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+			Field:  pulumi.String("resources.type"),
+			Equals: pulumi.StringArray{pulumi.String("AWS::S3::Object")},
+		},
+	}
+
+	switch {
+	case len(args.DataEventExclusions) != 0:
+		excluded := make(pulumi.StringArray, 0, len(args.DataEventExclusions))
+		for _, x := range args.DataEventExclusions {
+			excluded = append(excluded, pulumi.String(x))
+		}
+
+		fields = append(fields, &cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+			Field:          pulumi.String("resources.ARN"),
+			NotStartsWiths: excluded,
+		})
+	case !allS3(args.DataEventResource):
+		fields = append(fields, &cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+			Field:       pulumi.String("resources.ARN"),
+			StartsWiths: pulumi.StringArray{pulumi.String(args.DataEventResource)},
+		})
+	}
+
+	return &cloudtrail.TrailAdvancedEventSelectorArgs{
+		Name:           pulumi.String("S3 data events"),
+		FieldSelectors: fields,
+	}
+}
+
+// tableWriteSelector logs the writes to the DynamoDB tables whose ARN ends
+// with one of the suffixes.
+func tableWriteSelector(suffixes []string) *cloudtrail.TrailAdvancedEventSelectorArgs {
+	ends := make(pulumi.StringArray, 0, len(suffixes))
+	for _, x := range suffixes {
+		ends = append(ends, pulumi.String(x))
+	}
+
+	return &cloudtrail.TrailAdvancedEventSelectorArgs{
+		Name: pulumi.String("DynamoDB table write events"),
+		FieldSelectors: cloudtrail.TrailAdvancedEventSelectorFieldSelectorArray{
+			&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+				Field:  pulumi.String("eventCategory"),
+				Equals: pulumi.StringArray{pulumi.String("Data")},
+			},
+			&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+				Field:  pulumi.String("resources.type"),
+				Equals: pulumi.StringArray{pulumi.String("AWS::DynamoDB::Table")},
+			},
+			&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+				Field:  pulumi.String("readOnly"),
+				Equals: pulumi.StringArray{pulumi.String("false")},
+			},
+			&cloudtrail.TrailAdvancedEventSelectorFieldSelectorArgs{
+				Field:     pulumi.String("resources.ARN"),
+				EndsWiths: ends,
 			},
 		},
-	)
+	}
 }
 
 // checkNames refuses a naming hook that returns an empty or repeated name.

@@ -88,8 +88,14 @@ type TrailArgs struct {
 	// log. Optional; an account without an entry keeps the classic selector,
 	// unchanged. See trail.Args.DataEventExclusions.
 	DataEventExclusions map[string][]string
+	// DynamoDBWriteTableSuffixes maps an account name to the table ARN
+	// endings whose write data events that account's trail also logs.
+	// Optional; an account without an entry is unchanged. A name that is no
+	// account of the fleet is refused. See
+	// trail.Args.DynamoDBWriteTableSuffixes.
+	DynamoDBWriteTableSuffixes map[string][]string
 	// NoManagementEvents makes every account's trail log no management
-	// events, only its S3 data events: for a fleet whose management events an
+	// events, only its data events: for a fleet whose management events an
 	// organization trail records. See trail.Args.NoManagementEvents.
 	NoManagementEvents bool
 	// ReplicationRoleName is a format of (account name). Required.
@@ -99,6 +105,12 @@ type TrailArgs struct {
 // Trail deploys one AccountTrail per account named "cloudtrail-<account>", from
 // the primary region's provider and the replica region's.
 func (f *Fleet) Trail(ctx *pulumi.Context, logger *slog.Logger, a TrailArgs) error {
+	for account := range a.DynamoDBWriteTableSuffixes {
+		if _, ok := f.Accounts[account]; !ok {
+			return fmt.Errorf("CloudTrail: DynamoDBWriteTableSuffixes names %q, which is no account of the fleet", account)
+		}
+	}
+
 	pm, err := f.Providers(ctx, "cloudtrail", []string{f.PrimaryRegion, a.ReplicaRegion})
 	if err != nil {
 		return fmt.Errorf("build cloudtrail provider map: %w", err)
@@ -132,14 +144,15 @@ func (f *Fleet) Trail(ctx *pulumi.Context, logger *slog.Logger, a TrailArgs) err
 				AccessLog: pulumi.Sprintf(a.AccessLogBucket, id, region),
 				Replica:   pulumi.Sprintf(a.ReplicaBucket, id, region),
 			},
-			Encryption:               a.Encryption,
-			ExpireNoncurrentVersions: a.ExpireNoncurrentVersions,
-			KeyAlias:                 a.KeyAlias,
-			KeyAdministrator:         pulumi.Sprintf("arn:%s:iam::%s:root", f.Partition, id),
-			TrailARN:                 pulumi.Sprintf("arn:%s:cloudtrail:%s:%s:trail/*", f.Partition, region, id),
-			DataEventResource:        a.DataEventResource,
-			DataEventExclusions:      a.DataEventExclusions[account],
-			NoManagementEvents:       a.NoManagementEvents,
+			Encryption:                 a.Encryption,
+			ExpireNoncurrentVersions:   a.ExpireNoncurrentVersions,
+			KeyAlias:                   a.KeyAlias,
+			KeyAdministrator:           pulumi.Sprintf("arn:%s:iam::%s:root", f.Partition, id),
+			TrailARN:                   pulumi.Sprintf("arn:%s:cloudtrail:%s:%s:trail/*", f.Partition, region, id),
+			DataEventResource:          a.DataEventResource,
+			DataEventExclusions:        a.DataEventExclusions[account],
+			DynamoDBWriteTableSuffixes: a.DynamoDBWriteTableSuffixes[account],
+			NoManagementEvents:         a.NoManagementEvents,
 			ReplicationRole: awstrail.ReplicationRole{
 				Name:                fmt.Sprintf(a.ReplicationRoleName, account),
 				PermissionsBoundary: f.BoundaryARN(id),
