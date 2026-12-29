@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.50.0
+
+- **`trail`: an option to log item writes to chosen DynamoDB tables.** New `Args.DynamoDBWriteTableSuffixes` (table ARN endings) and `fleet.TrailArgs.DynamoDBWriteTableSuffixes` (a map from account name to such a list). With entries, the trail also logs the write data events of the tables whose ARN ends with one of them; the management and S3 data events it logged before are still logged, through advanced event selectors, and the trail is updated in place. CloudTrail charges for data events. Additive: unset, the default, changes nothing.
+
 ## v0.49.0
 
 - **`trail`: an option to delete old versions of log files.** New `Args.ExpireNoncurrentVersions` and `fleet.TrailArgs.ExpireNoncurrentVersions`: the trail and replica buckets permanently delete a version 30 days after it stopped being current, and remove lone delete markers. Without it those versioned buckets keep every version for ever. The default is unchanged. Before you set it, read [docs/reference.md](docs/reference.md#pkgenginetrail): it also deletes versions already there, and they cannot be recovered.

@@ -375,10 +375,22 @@ advanced event selectors: management events (all) and S3 object events with
 `resources.ARN` NotStartsWith the exclusions. `fleet.TrailArgs` takes the same
 as a map from account name to prefixes. The trail is updated in place.
 
+`DynamoDBWriteTableSuffixes` (optional) lists table ARN endings, such as
+`-orders`. The trail then also logs the data events that write to a DynamoDB
+table whose ARN ends with one of them; reads are not logged. Empty, the
+selectors are unchanged. Set, the trail uses advanced event selectors, and what
+it logged before is still logged: the management events unless
+`NoManagementEvents`, and the S3 data events (without exclusions, those of
+`DataEventResource`). `fleet.TrailArgs` takes the same as a map from account
+name to endings and refuses a name that is no account of the fleet. The trail is
+updated in place. CloudTrail charges for data events.
+
 Refused before anything is registered, all reported at once: no `Account`,
 `Provider` or `ReplicaProvider`; a missing bucket name, key administrator,
 trail ARN, data-event resource, replication role name or permissions boundary;
-a `DataEventExclusions` entry that is not an S3 object ARN prefix; a key alias that is empty or lacks the `alias/` prefix; and a naming hook
+a `DataEventExclusions` entry that is not an S3 object ARN prefix; a
+`DynamoDBWriteTableSuffixes` entry that is empty or cannot end a table name; a
+key alias that is empty or lacks the `alias/` prefix; and a naming hook
 returning an empty or repeated name.
 
 ## `pkg/engine/orgtrail`
