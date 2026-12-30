@@ -366,16 +366,13 @@ func (s *Spec) projectWorkload() (string, error) {
 			// many workloads of one account share cannot carry the caller's
 			// project tag. A key marked custody-pair=true may be used to open
 			// and to make data key pairs, and to agree a key, in the caller's
-			// own account: no Encrypt, Sign or plaintext data key. The boundary
-			// only admits: the key's own policy must name each role (and pin
+			// own account: no Encrypt or Sign, and a plaintext data key only with
+			// Spec.CustodyPairDataKeys. The boundary only admits: the key's own policy must name each role (and pin
 			// its encryption context), and nothing here keeps one workload from
 			// another. A builder can mark only its own project's key
 			// (AllowCreateKey), which opens that key and no other.
 			Sid: "AllowKMSSharedCustodyPair", Effect: allow,
-			Action: []string{
-				"kms:Decrypt", "kms:GenerateDataKeyPairWithoutPlaintext",
-				"kms:DeriveSharedSecret", "kms:GetPublicKey", "kms:DescribeKey",
-			},
+			Action:   s.custodyPairActions(),
 			Resource: star(),
 			Condition: []policy.Condition{
 				cond(condStringEquals, "aws:ResourceTag/"+tagNameCustodyPair, custodyPairValue),
@@ -420,4 +417,17 @@ func (s *Spec) projectWorkload() (string, error) {
 		{Sid: "AllowECRToken", Effect: allow, Action: []string{"ecr:GetAuthorizationToken"}, Resource: star()},
 		{Sid: "DenyIAM", Effect: deny, Action: []string{"iam:*"}, Resource: star()},
 	})
+}
+
+// custodyPairActions are what a workload may do on a shared custody key.
+func (s *Spec) custodyPairActions() []string {
+	actions := []string{
+		"kms:Decrypt", "kms:GenerateDataKeyPairWithoutPlaintext",
+		"kms:DeriveSharedSecret", "kms:GetPublicKey", "kms:DescribeKey",
+	}
+	if s.CustodyPairDataKeys {
+		actions = append(actions, "kms:GenerateDataKey")
+	}
+
+	return actions
 }

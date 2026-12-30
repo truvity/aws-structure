@@ -3,6 +3,10 @@
 Entries are written for someone deciding whether to bump: what changed for
 them, and for anything breaking, what to do.
 
+## v0.51.0
+
+- **`boundary`: an option to let project workloads make data keys on a shared custody key.** New `Spec.CustodyPairDataKeys`: with it, `Names.ProjectWorkload` also admits `kms:GenerateDataKey` on a key of the role's own account tagged `custody-pair=true`. It only admits: a role still needs its own policy, and the key's policy must name the role and should pin its encryption context. The option is one value for one `Spec`, so render the accounts that need it with their own. Without it every document is unchanged.
+
 ## v0.50.0
 
 - **`trail`: an option to log item writes to chosen DynamoDB tables.** New `Args.DynamoDBWriteTableSuffixes` (table ARN endings) and `fleet.TrailArgs.DynamoDBWriteTableSuffixes` (a map from account name to such a list). With entries, the trail also logs the write data events of the tables whose ARN ends with one of them; the management and S3 data events it logged before are still logged, through advanced event selectors, and the trail is updated in place. CloudTrail charges for data events. Additive: unset, the default, changes nothing.

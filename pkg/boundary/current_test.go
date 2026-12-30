@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -718,6 +719,55 @@ func TestWorkloadSharedCustodyPair(t *testing.T) {
 		if len(r.Condition) != 1 || len(eq) != 2 || eq["aws:ResourceTag/custody-pair"] != "true" ||
 			eq["aws:ResourceAccount"] != "${aws:PrincipalAccount}" {
 			t.Errorf("%s: custody pair conditions %v", form, r.Condition)
+		}
+	}
+}
+
+// CustodyPairDataKeys adds GenerateDataKey to that one statement, and changes
+// nothing else in any document.
+func TestWorkloadCustodyPairDataKeys(t *testing.T) {
+	const (
+		name = "bound@tech-project-workload"
+		sid  = "AllowKMSSharedCustodyPair"
+	)
+
+	for form, s := range map[string]boundary.Spec{"final": currentSpec(), "transition": transitionSpec()} {
+		off := docs(t, s)
+		s.CustodyPairDataKeys = true
+		on := docs(t, s)
+
+		if len(on) != len(off) {
+			t.Fatalf("%s: %d documents with the option, %d without", form, len(on), len(off))
+		}
+
+		for n, d := range off {
+			if n != name && !reflect.DeepEqual(on[n], d) {
+				t.Errorf("%s: the option changed %s", form, n)
+			}
+		}
+
+		before, after := statements(t, off[name]), statements(t, on[name])
+
+		want := []string{
+			"kms:Decrypt", "kms:DeriveSharedSecret", "kms:DescribeKey", "kms:GenerateDataKey",
+			"kms:GenerateDataKeyPairWithoutPlaintext", "kms:GetPublicKey",
+		}
+		if got := slices.Sorted(slices.Values(asList(after[sid].Action))); !slices.Equal(got, want) {
+			t.Errorf("%s: custody pair actions %v, want exactly %v", form, got, want)
+		}
+
+		if !reflect.DeepEqual(after[sid].Condition, before[sid].Condition) {
+			t.Errorf("%s: the option changed the conditions to %v", form, after[sid].Condition)
+		}
+
+		if len(after) != len(before) {
+			t.Errorf("%s: %d statements with the option, %d without", form, len(after), len(before))
+		}
+
+		for id, st := range before {
+			if id != sid && !reflect.DeepEqual(after[id], st) {
+				t.Errorf("%s: the option changed the statement %s", form, id)
+			}
 		}
 	}
 }

@@ -193,6 +193,12 @@ type Spec struct {
 	// node's instance profile. The boundary lets it pass these roles, to EC2
 	// only, and denies every other pass and IAM write. Required.
 	EKSAutoNodeRoles []string
+	// CustodyPairDataKeys makes Names.ProjectWorkload also admit
+	// kms:GenerateDataKey on a shared custody key (AllowKMSSharedCustodyPair):
+	// for a workload that keeps its data keys under the pair's symmetric key.
+	// It only admits: the key's own policy must name the role and pin its
+	// encryption context. False renders the document without it.
+	CustodyPairDataKeys bool
 }
 
 // legacyNames returns the legacy generation by field name, in a stable order.
