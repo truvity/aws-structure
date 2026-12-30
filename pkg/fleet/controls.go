@@ -3,6 +3,8 @@ package fleet
 import (
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -229,6 +231,11 @@ type IAMArgs struct {
 	RootAccount string
 	// Boundaries are the boundary policies every member account carries.
 	Boundaries []registry.Boundary
+	// AccountBoundaries maps an account name to the boundary policies it
+	// carries in place of Boundaries: the same policy names, with documents
+	// rendered for that account. An unknown account, or a list whose names are
+	// not exactly those of Boundaries, is refused. Optional.
+	AccountBoundaries map[string][]registry.Boundary
 	// RootBoundaries are the boundary policies the management account carries.
 	RootBoundaries []registry.Boundary
 	// PasswordPolicy and Auditor are deployed to every member account that is
@@ -249,6 +256,10 @@ type IAMArgs struct {
 // the auditor role.
 func (f *Fleet) IAM(ctx *pulumi.Context, logger *slog.Logger, a IAMArgs) error {
 	if err := f.Validate(); err != nil {
+		return err
+	}
+
+	if err := f.checkAccountBoundaries(&a); err != nil {
 		return err
 	}
 
@@ -284,9 +295,14 @@ func (f *Fleet) IAM(ctx *pulumi.Context, logger *slog.Logger, a IAMArgs) error {
 	}
 
 	for _, account := range f.Names() {
+		boundaries := a.Boundaries
+		if own, ok := a.AccountBoundaries[account]; ok {
+			boundaries = own
+		}
+
 		args := &iam.Args{
 			Account:          account,
-			Boundaries:       a.Boundaries,
+			Boundaries:       boundaries,
 			Provider:         pm.Get(account, f.PrimaryRegion),
 			BoundaryProvider: boundaryProviders[account],
 			Names:            a.Names,
@@ -317,6 +333,35 @@ func (f *Fleet) IAM(ctx *pulumi.Context, logger *slog.Logger, a IAMArgs) error {
 		}
 
 		f.iam[account] = comp
+	}
+
+	return nil
+}
+
+// checkAccountBoundaries refuses an AccountBoundaries entry for an account the
+// fleet does not have, and one that would add, drop or repeat a policy.
+func (f *Fleet) checkAccountBoundaries(a *IAMArgs) error {
+	names := func(bs []registry.Boundary) []string {
+		out := make([]string, 0, len(bs))
+		for i := range bs {
+			out = append(out, bs[i].Name)
+		}
+
+		slices.Sort(out)
+
+		return out
+	}
+
+	want := names(a.Boundaries)
+
+	for _, account := range slices.Sorted(maps.Keys(a.AccountBoundaries)) {
+		if _, ok := f.Accounts[account]; !ok {
+			return fmt.Errorf("IAM: AccountBoundaries names %q, which is no account of the fleet", account)
+		}
+
+		if got := names(a.AccountBoundaries[account]); !slices.Equal(got, want) {
+			return fmt.Errorf("IAM: AccountBoundaries[%q] has the policies %v, want the names of Boundaries: %v", account, got, want)
+		}
 	}
 
 	return nil

@@ -5,7 +5,8 @@ them, and for anything breaking, what to do.
 
 ## v0.51.0
 
-- **`boundary`: an option to let project workloads make data keys on a shared custody key.** New `Spec.CustodyPairDataKeys`: with it, `Names.ProjectWorkload` also admits `kms:GenerateDataKey` on a key of the role's own account tagged `custody-pair=true`. It only admits: a role still needs its own policy, and the key's policy must name the role and should pin its encryption context. The option is one value for one `Spec`, so render the accounts that need it with their own. Without it every document is unchanged.
+- **`boundary`: an option to let project workloads make data keys on a shared custody key.** New `Spec.CustodyPairDataKeys`: with it, `Names.ProjectWorkload` also admits `kms:GenerateDataKey` on a key of the role's own account tagged `custody-pair=true`. It only admits: a role still needs its own policy, and the key's policy must name the role and should pin its encryption context. The option is one value for one `Spec`: to give it to some accounts only, render theirs with their own `Spec` and pass them as `AccountBoundaries` (next entry). Without it every document is unchanged.
+- **`fleet`: an account can carry its own form of the boundary policies.** New `IAMArgs.AccountBoundaries` maps an account name to the policies it carries in place of `Boundaries`: the same names, other documents. An unknown account, or a list that adds, drops or repeats a policy, is refused. Nothing changes until you set it.
 
 ## v0.50.0
 
